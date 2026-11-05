@@ -186,8 +186,7 @@ public final class GeoTiffReader implements AutoCloseable {
         }
     }
 
-    public synchronized double[] computeStatistics(int maxSamples) throws IOException {
-        int colBlockW = tiled ? blockWidth : width;
+    public synchronized double[] computeStatistics(int maxSamples) throws IOException {        int colBlockW = tiled ? blockWidth : width;
         long blockPixels = (long) colBlockW * blockHeight;
         long maxBlocksToRead = Math.max(1, maxSamples / Math.max(1, blockPixels));
         int blockStride = (int) Math.max(1, blockOffsets.length / maxBlocksToRead);
@@ -203,8 +202,12 @@ public final class GeoTiffReader implements AutoCloseable {
                 continue;
             }
             float[] data = bands[0];
-            int pixelsInBlock = rowsInBlock(b) * colBlockW;
+            int rowsInBlock = rowsInBlock(b);
+            int blockStartX = tiled ? (b % blocksAcross()) * blockWidth : 0;
+            int validCols = tiled ? Math.min(blockWidth, width - blockStartX) : width;
+            int pixelsInBlock = rowsInBlock * colBlockW;
             for (long p = 0; p < pixelsInBlock; p += pixelStride) {
+                if (p % colBlockW >= validCols) continue;
                 float v = data[(int) p];
                 if (Float.isNaN(v)) continue;
                 if (noDataValue != null && Math.abs((double) v - noDataValue) < 0.1d) continue;
@@ -213,6 +216,42 @@ public final class GeoTiffReader implements AutoCloseable {
                 counted++;
             }
             if (counted >= maxSamples) break;
+        }
+        if (counted == 0) return new double[]{0.0, 0.0};
+        return new double[]{min, max};
+    }
+
+    /**
+     * Exact min/max over all blocks (no sampling). Slower than
+     * computeStatistics, but biome band boundaries in the config (minY/maxY
+     * mapping) do not shift by blocks when an extreme peak/valley is skipped.
+     */
+    public synchronized double[] computeExactMinMax() throws IOException {
+        int colBlockW = tiled ? blockWidth : width;
+        double min = Double.POSITIVE_INFINITY;
+        double max = Double.NEGATIVE_INFINITY;
+        long counted = 0;
+        for (int b = 0; b < blockOffsets.length; b++) {
+            float[][] bands;
+            try {
+                bands = getBlock(b);
+            } catch (IOException e) {
+                continue;
+            }
+            float[] data = bands[0];
+            int rowsInBlock = rowsInBlock(b);
+            int blockStartX = tiled ? (b % blocksAcross()) * blockWidth : 0;
+            int validCols = tiled ? Math.min(blockWidth, width - blockStartX) : width;
+            int pixelsInBlock = rowsInBlock * colBlockW;
+            for (int p = 0; p < pixelsInBlock; p++) {
+                if (p % colBlockW >= validCols) continue;
+                float v = data[p];
+                if (Float.isNaN(v)) continue;
+                if (noDataValue != null && Math.abs((double) v - noDataValue) < 0.1d) continue;
+                if (v < min) min = v;
+                if (v > max) max = v;
+                counted++;
+            }
         }
         if (counted == 0) return new double[]{0.0, 0.0};
         return new double[]{min, max};

@@ -14,6 +14,8 @@ public class WaterLayer implements AutoCloseable {
     private volatile Double noDataValue;
     private final String absolutePath;
     private final String mapName;
+    private double scaleX = 1.0;
+    private double scaleZ = 1.0;
     private static final int REGION_SIZE = 512;
 
     private static class CacheEntry {
@@ -50,7 +52,7 @@ public class WaterLayer implements AutoCloseable {
             this.tiffHeight = reader.getHeight();
             this.noDataValue = reader.getNoDataValue();
         } catch (IOException e) {
-            System.err.println("[TIFWORLDGEN] Nepodarilo sa otvoriť vodnú mapu '" + absolutePath + "': " + e.getMessage());
+            System.err.println("[TIFWORLDGEN] Failed to open water map '" + absolutePath + "': " + e.getMessage());
             closeQuietly();
             this.reader = null;
         }
@@ -72,8 +74,8 @@ public class WaterLayer implements AutoCloseable {
             return false;
         }
 
-        int pixelX = worldX + (tiffWidth / 2);
-        int pixelZ = worldZ + (tiffHeight / 2);
+        int pixelX = (int) Math.floor(worldX / scaleX) + (tiffWidth / 2);
+        int pixelZ = (int) Math.floor(worldZ / scaleZ) + (tiffHeight / 2);
 
         if (pixelX < 0 || pixelX >= tiffWidth || pixelZ < 0 || pixelZ >= tiffHeight) {
             return false;
@@ -122,7 +124,7 @@ public class WaterLayer implements AutoCloseable {
         try {
             r.readRegion(0, startX, startZ, readWidth, readHeight, buffer);
         } catch (IOException e) {
-            System.err.println("[TIFWORLDGEN] Čítanie regiónu vodnej mapy zlyhalo: " + e.getMessage());
+            System.err.println("[TIFWORLDGEN] Water map region read failed: " + e.getMessage());
             return regionMask;
         }
 
@@ -144,6 +146,15 @@ public class WaterLayer implements AutoCloseable {
 
     public String getMapName() {
         return this.mapName;
+    }
+
+    public int getTiffWidth() { return this.tiffWidth; }
+    public int getTiffHeight() { return this.tiffHeight; }
+
+    /** The water map adapts to the height map resolution on both axes. */
+    public void setScale(double sx, double sz) {
+        if (sx > 0.0) this.scaleX = sx;
+        if (sz > 0.0) this.scaleZ = sz;
     }
 
     public String getPath() {

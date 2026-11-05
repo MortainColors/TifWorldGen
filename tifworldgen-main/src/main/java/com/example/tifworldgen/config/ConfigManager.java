@@ -45,8 +45,9 @@ public class ConfigManager {
         public int mapMinHeight = -999999;
         public int mapMaxHeight = -999999;
 
-        public int baseSlopeThreshold = 4;
-        public double slopeThresholdYFactor = 0.02;
+        public int slopeRockLineY = -999999;
+        public int slopeRockBlendY = 80;
+        public int slopeAngleDeg = 38;
         public String slopeBlock = "minecraft:stone";
         public String slopeUnderBlock = "minecraft:stone";
     }
@@ -59,6 +60,9 @@ public class ConfigManager {
     public static class BiomeBuilderConfig {
         public String buildFromMap = "";
         public List<BiomeRule> rules = new ArrayList<>();
+        /** Biome border waviness in blocks. 0 = pixel-exact per the map,
+         *  10 = naturally wavy edges (commonly ~13 blocks of deviation). */
+        public int edgeSmooth = 0;
     }
 
     public static class StructureBuilderConfig {
@@ -109,6 +113,10 @@ public class ConfigManager {
         }
     }
 
+    public static File getConfigFile() {
+        return configFile;
+    }
+
     public static void load() {
         if (configFile == null || !configFile.exists()) return;
         try (FileReader reader = new FileReader(configFile)) {
@@ -131,16 +139,16 @@ public class ConfigManager {
             }
 
             if (migrateLegacyMaps()) {
-                System.out.println("[TIFWORLDGEN] Config migrovaný na zjednotený zoznam máp (" + configData.maps.size() + " máp).");
+                System.out.println("[TIFWORLDGEN] Config migrated to a unified map list (" + configData.maps.size() + " maps).");
                 save();
             }
         } catch (Exception e) { e.printStackTrace(); }
     }
 
     /**
-     * Migrácia starého configu (trojica pevných slotov + customMaps) na jednotný
-     * zoznam maps[]. Vracia true, ak sa niečo zmenilo (a config treba uložiť).
-     * Po migrácii sa staré polia nulujú, aby sa do uloženého JSON už nezapisovali.
+     * Migration of the old config (triple fixed slots + customMaps) to the unified
+     * maps[] list. Returns true if anything changed (and the config must be saved).
+     * After migration the old fields are nulled so they no longer end up in the saved JSON.
      */
     private static boolean migrateLegacyMaps() {
         boolean changed = false;

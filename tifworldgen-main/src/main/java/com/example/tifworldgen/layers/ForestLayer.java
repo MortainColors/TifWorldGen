@@ -16,7 +16,8 @@ public class ForestLayer implements AutoCloseable {
     private volatile Double noDataValue;
     private volatile double dataMax = -1;
 
-    private double scaleFactor = 1.0;
+    private double scaleX = 1.0;
+    private double scaleZ = 1.0;
 
     private static final int REGION_SIZE = 512;
     private static final int DEFAULT_FOREST = 0;
@@ -58,7 +59,7 @@ public class ForestLayer implements AutoCloseable {
                 this.dataMax = stats[1];
             }
         } catch (IOException e) {
-            System.err.println("[TIFWORLDGEN] Nepodarilo sa otvoriť lesnú mapu '" + absolutePath + "': " + e.getMessage());
+            System.err.println("[TIFWORLDGEN] Failed to open forest map '" + absolutePath + "': " + e.getMessage());
             closeQuietly();
             this.reader = null;
         }
@@ -79,7 +80,14 @@ public class ForestLayer implements AutoCloseable {
     }
 
     public void setScale(double scale) {
-        if (scale > 0.0) this.scaleFactor = scale;
+        if (scale > 0.0) { this.scaleX = scale; this.scaleZ = scale; }
+    }
+
+    /** Separate scale for X and Z - the forest map adapts to the height
+     *  map resolution on both axes (handles different aspect ratios too). */
+    public void setScale(double sx, double sz) {
+        if (sx > 0.0) this.scaleX = sx;
+        if (sz > 0.0) this.scaleZ = sz;
     }
 
     public int getTiffWidth() { return tiffWidth; }
@@ -88,8 +96,8 @@ public class ForestLayer implements AutoCloseable {
     private int getRgbAt(int worldX, int worldZ) {
         if (isNothing() || isVirtualMap() || this.reader == null) return 0;
 
-        int pixelX = (int) Math.floor(worldX / scaleFactor) + (tiffWidth / 2);
-        int pixelZ = (int) Math.floor(worldZ / scaleFactor) + (tiffHeight / 2);
+        int pixelX = (int) Math.floor(worldX / scaleX) + (tiffWidth / 2);
+        int pixelZ = (int) Math.floor(worldZ / scaleZ) + (tiffHeight / 2);
 
         if (pixelX < 0 || pixelX >= tiffWidth || pixelZ < 0 || pixelZ >= tiffHeight) return 0;
 
@@ -163,7 +171,7 @@ public class ForestLayer implements AutoCloseable {
             try {
                 r.readRegion(b, startX, startZ, readWidth, readHeight, buf[b]);
             } catch (IOException e) {
-                System.err.println("[TIFWORLDGEN] Čítanie regiónu lesnej mapy zlyhalo: " + e.getMessage());
+                System.err.println("[TIFWORLDGEN] Forest map region read failed: " + e.getMessage());
                 return regionMask;
             }
         }

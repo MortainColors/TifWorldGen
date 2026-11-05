@@ -86,8 +86,18 @@ public class BiomeLayerGenerator {
         return heightMapReader.getHeight(x, z);
     }
 
+    public Holder<Biome> getVoidBiome(Holder<Biome> fallback) {
+        return getBiomeHolderFromId("minecraft:the_void", fallback);
+    }
+
     public Holder<Biome> getBiome(int blockX, int blockZ, Holder<Biome> vanillaFallback) {
         if (ConfigManager.configData == null) return vanillaFallback;
+
+        // Outside the height map is the void biome - vanilla places no
+        // structures there (biome check) and /locate stays consistent.
+        if (heightMapReader != null && heightMapReader.isOutOfBounds(blockX, blockZ)) {
+            return getBiomeHolderFromId("minecraft:the_void", vanillaFallback);
+        }
 
         int surfaceY = getTerrainHeight(blockX, blockZ);
         int seaLevel = ConfigManager.configData.waterBuilder.seaLevel;
@@ -109,9 +119,9 @@ public class BiomeLayerGenerator {
     }
 
     /**
-     * Rozlíši rieku od jazera: vzorkuje vodnú masku v 8 smeroch vo vzdialenosti
-     * 40 blokov. Ak je voda takmer všade okolo, ide o veľkú vodnú plochu (jazero)
-     * -> ocean biom (kelp, ryby). Úzky vodný pás -> river biom.
+     * Distinguishes a river from a lake: samples the water mask in 8 directions
+     * at 40 blocks distance. If water is almost everywhere around, it is a large
+     * water body (lake) -> ocean biome (kelp, fish). A narrow strip -> river biome.
      */
     private boolean isLargeWaterArea(int blockX, int blockZ) {
         final int radius = 40;
@@ -128,9 +138,20 @@ public class BiomeLayerGenerator {
         return waterSamples >= 6;
     }
 
-    private Holder<Biome> getProcessedBiome(int blockX, int blockZ, Holder<Biome> vanillaFallback) {
-        int distortedX = blockX + (int)(Math.sin(blockZ * 0.05) * 10) + (int)(Math.sin(blockX * 0.1) * 3);
-        int distortedZ = blockZ + (int)(Math.cos(blockX * 0.05) * 10) + (int)(Math.cos(blockZ * 0.1) * 3);
+    private ConfigManager.BiomeRule matchRule(int blockX, int blockZ) {
+        // edgeSmooth: 0 = pixel-exact boundaries from the map, >0 = naturally
+        // wavy edges (10 matches the legacy behavior of ~10/3 blocks).
+        int smooth = 0;
+        if (ConfigManager.configData.biomeBuilder != null) {
+            smooth = Math.max(0, ConfigManager.configData.biomeBuilder.edgeSmooth);
+        }
+        int distortedX = blockX;
+        int distortedZ = blockZ;
+        if (smooth > 0) {
+            int minor = Math.max(1, (int) (smooth * 0.3));
+            distortedX = blockX + (int)(Math.sin(blockZ * 0.05) * smooth) + (int)(Math.sin(blockX * 0.1) * minor);
+            distortedZ = blockZ + (int)(Math.cos(blockX * 0.05) * smooth) + (int)(Math.cos(blockZ * 0.1) * minor);
+        }
         int y = getTerrainHeight(blockX, blockZ);
 
         if (ConfigManager.configData.biomeBuilder != null && ConfigManager.configData.biomeBuilder.rules != null) {
@@ -150,7 +171,7 @@ public class BiomeLayerGenerator {
                     try { ruleHex = Integer.parseInt(rule.hexColor.replace("#", ""), 16); } catch (Exception ignored) {}
 
                     int r1 = (hexInt >> 16) & 0xFF; int g1 = (hexInt >> 8) & 0xFF; int b1 = hexInt & 0xFF;
-                    int r2 = (ruleHex >> 16) & 0xFF; int g2 = (ruleHex >> 8) & 0xFF; int b2 = ruleHex & 0xFF;
+                    int r2 = (ruleHex >> 16) & 0xFF; int g2 = (ruleHex >> 8) & 0xFF; int b2 = (ruleHex & 0xFF) & 0xFF;
 
                     int colorDistance = Math.abs(r1 - r2) + Math.abs(g1 - g2) + Math.abs(b1 - b2);
                     match = colorDistance <= 30;
@@ -159,11 +180,24 @@ public class BiomeLayerGenerator {
                 }
 
                 if (match && y >= rule.minY && y <= rule.maxY) {
-                    return getBiomeHolderFromId(rule.targetBiome, vanillaFallback);
+                    return rule;
                 }
             }
         }
 
+        return null;
+    }
+
+    private Holder<Biome> getProcessedBiome(int blockX, int blockZ, Holder<Biome> vanillaFallback) {
+        ConfigManager.BiomeRule rule = matchRule(blockX, blockZ);
+        if (rule != null) {
+            return getBiomeHolderFromId(rule.targetBiome, vanillaFallback);
+        }
         return getBiomeHolder(Biomes.PLAINS, vanillaFallback);
+    }
+
+    public int getRuleForestType(int blockX, int blockZ) {
+        ConfigManager.BiomeRule rule = matchRule(blockX, blockZ);
+        return rule != null ? rule.forestType : 0;
     }
 }

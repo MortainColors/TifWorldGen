@@ -183,8 +183,8 @@ public class TifAdminCommands {
         ctx.getSource().sendSuccess(() -> Component.literal("§b[tifworldgen] Effective config:"), false);
         ctx.getSource().sendSuccess(() -> Component.literal("§7terrain: §f" + t.buildFromMap + " §8| minY=" + t.minY + " maxY=" + t.maxY
                 + " mapMin=" + t.mapMinHeight + " mapMax=" + t.mapMaxHeight), false);
-        ctx.getSource().sendSuccess(() -> Component.literal("§7        slope: threshold=" + t.baseSlopeThreshold + " yFactor=" + t.slopeThresholdYFactor
-                + " block=" + t.slopeBlock), false);
+        ctx.getSource().sendSuccess(() -> Component.literal("§7        slope: rockLine=" + (t.slopeRockLineY <= -999998 ? "OFF" : t.slopeRockLineY) + " blend=" + t.slopeRockBlendY
+                + " angle=" + t.slopeAngleDeg + "° block=" + t.slopeBlock), false);
         ctx.getSource().sendSuccess(() -> Component.literal("§7water:   §f" + w.buildFromMap + " §8| seaLevel=" + w.seaLevel), false);
         ctx.getSource().sendSuccess(() -> Component.literal("§7biome:   §f" + b.buildFromMap + " §8| rules=" + (b.rules == null ? 0 : b.rules.size())), false);
         ctx.getSource().sendSuccess(() -> Component.literal("§7caves:   §f" + (u != null && u.generateCaves ? "ON" : "OFF")), false);

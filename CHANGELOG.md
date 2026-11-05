@@ -1,5 +1,72 @@
 # Changelog
 
+## 0.1.0-beta3 — dimensions, structures & reliable Distant Horizons pregeneration
+
+### ✨ Added
+
+- **The End and Nether dimensions** – vanilla generators as data-pack JSONs, included in
+  the void world preset. Portals work out of the box (the cave generator already creates
+  nether portals), so the game can be finished on a TifWorldGen world.
+- **Vanilla-stronghold generation on custom maps** – strongholds now spawn via the vanilla
+  concentric-rings placement (28 strongholds, vanilla rarity) but are guaranteed to stay
+  inside the height map. `/locate` works consistently.
+- **Ancient Cities can now generate** – the deep_dark biome noise thresholds were above
+  the noise output range (0% coverage); recalibrated so deep dark regions appear and
+  ancient cities have a place to spawn.
+
+### 🐛 Fixed
+
+- **DH pregeneration no longer loses chunks** – Distant Horizons has an internal 500-item
+  chunk update queue and silently discards the furthest queued chunks when it overflows.
+  Large pregeneration runs lost most of their data (progress reached 100% while LODs were
+  missing). The pregenerator now applies backpressure: workers wait until the DH queue
+  drains below a safe level before each injection.
+- **DH injection failures are no longer silent** – the result of every
+  `overwriteChunkDataAsync` call is checked and the first rejections are logged with the
+  DH error message; a read-only DH session is reported in chat and the log.
+- **Stale DH level wrappers** – the DH level wrapper is cached per `ServerLevel` instance
+  and refreshed when the world changes; injections no longer disappear into a dead level
+  after switching worlds.
+- **Structures respect the underground floor** – mineshafts and strongholds can no longer
+  anchor below the void floor (starts entirely below the floor are invalidated). Vanilla
+  anchoring code (`moveBelowSeaLevel`) now sees vanilla-safe `minY`/`seaLevel` values, so
+  pieces land at proper vanilla depths instead of up to 2000 blocks below the floor.
+- **Nothing generates outside the height map** – outside the map is the void biome, which
+  also prevents vanilla from placing structures and from `/locate` pointing at empty spots.
+
+### 🔄 Changed
+
+- **Underground depth rule** – height maps with a high `minY` (≥ 40) get stone, caves and
+  bedrock only down to vanilla Y −64 with plain void below (same as a regular world).
+  Deep maps (`minY` < 40) still generate across the full world depth.
+- **Pixel-exact biomes** – `edgeSmooth` now defaults to 0 (no border wobble); the height
+  map min/max is computed exactly (full scan) instead of sampled, so biome band
+  boundaries no longer shift by ~2 blocks.
+- **Maps auto-align to the height map** – forest and water maps scale independently on
+  both axes (X and Z) to match the height map resolution, including different aspect
+  ratios. The height map is the master; everything else adapts.
+- **LOD trees match the real world** – the DH pregeneration builds simulated chunks with
+  the full pipeline (biomes → terrain → surface → trees). Trees use per-biome species and
+  density: old-growth taigas mix giant and regular spruces, birch forests have tall
+  birches, savannas get acacias; windswept hills are treeless and overall forest density
+  is roughly halved so canopies no longer merge into solid bands. `forestType` rules are
+  respected (-1 forbids trees, 0 = auto, 1 = broadleaf, 2 = spruce).
+- **LOD snow follows the seasons** – simulated chunks use the current seasonal freeze
+  line (snapshotted at pregeneration start) so the LOD visually matches the world, where
+  Serene Seasons + Snow Real Magic place snow along the same line. Real terrain keeps
+  the permanent (highest) line as a stable snow base.
+- **Faster DH pregeneration** – chunk simulation runs on a worker pool (up to 8 threads)
+  and simulated chunks are filled surface-only: stone is placed only ~8 blocks below the
+  chunk's lowest surface instead of down to the world floor. LOD output is identical,
+  chunk building is much cheaper.
+- **Automatic LOD invalidation** – the chunk registry fingerprint (now v10) covers the
+  pipeline version, snow lines, maps, slopes, Y range and all biome rules; chunks
+  generated with an older config or code are regenerated automatically.
+- **All in-game messages, log output and code comments are in English** (chat messages,
+  `[TIFWORLDGEN]` / `[TIF-SEASONS]` logs, build output).
+- **Config screen** – hover tooltips removed from the layer and configure buttons (they
+  were rendered twice).
+
 ## 0.1.0-beta2 — stability & worldgen fixes
 
 ### 🐛 Fixed

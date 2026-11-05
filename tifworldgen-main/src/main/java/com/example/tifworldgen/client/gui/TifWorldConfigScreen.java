@@ -34,7 +34,7 @@ public class TifWorldConfigScreen extends Screen {
     private Button caveToggleBtn;
 
 
-    private EditBox slopeBaseThresholdBox, slopeYFactorBox, slopeBlockBox, slopeUnderBlockBox;
+    private EditBox slopeRockLineBox, slopeBlendBox, slopeAngleBox, slopeBlockBox, slopeUnderBlockBox;
     private final List<CustomRowComponents> uiCustomRows = new ArrayList<>();
 
     private Button terrainMapBtn, terrainSlopeBtn; private EditBox terrainMinYBox, terrainMaxYBox;
@@ -67,7 +67,6 @@ public class TifWorldConfigScreen extends Screen {
 
     private void applyBuildFrom(Button b, String mapName) {
         b.setMessage(Component.literal(this.buildFromLabel(mapName)));
-        b.setTooltip(net.minecraft.client.gui.components.Tooltip.create(Component.literal("Build from: " + mapName)));
     }
 
     private static class PopupInnerRow {
@@ -184,7 +183,6 @@ public class TifWorldConfigScreen extends Screen {
                 this.terrainSlopeBtn = this.addRenderableWidget(Button.builder(Component.literal(slopeText), b -> {
                     this.syncCurrentUiToConfig(); this.isSlopePopupActive = true; this.init();
                 }).bounds(357, 70, slopeW, 20).build());
-                if (!slopeText.equals(slopeFull)) this.terrainSlopeBtn.setTooltip(net.minecraft.client.gui.components.Tooltip.create(Component.literal("Configure Slope")));
                 this.reg1(this.terrainSlopeBtn, 70);
             } else {
                 this.terrainMinYBox = this.addRenderableWidget(new EditBox(this.font, 325, 70, 35, 20, Component.literal("MinY"))); this.reg1(this.terrainMinYBox, 70);
@@ -225,7 +223,6 @@ public class TifWorldConfigScreen extends Screen {
             this.biomeConfigureBtn = this.addRenderableWidget(Button.builder(Component.literal(matrixText), b -> {
                 this.syncCurrentUiToConfig(); this.isBiomePopupActive = true; this.popupScrollAmount = 0; this.init();
             }).bounds(this.tab1Compact ? 284 : 325, 120, this.tab1Compact ? this.width - 294 : this.width - 340, 20).build());
-            if (!matrixText.equals(matrixFull)) this.biomeConfigureBtn.setTooltip(net.minecraft.client.gui.components.Tooltip.create(Component.literal("Configure Matrix & Node Links")));
             this.reg1(this.biomeConfigureBtn, 120);
 
             String structMap = ConfigManager.configData.structureBuilder != null ? ConfigManager.configData.structureBuilder.buildFromMap : "Nothing";
@@ -245,7 +242,6 @@ public class TifWorldConfigScreen extends Screen {
             this.structConfigureBtn = this.addRenderableWidget(Button.builder(Component.literal(hexText), b -> {
                 this.syncCurrentUiToConfig(); this.isStructurePopupActive = true; this.popupScrollAmount = 0; this.init();
             }).bounds(this.tab1Compact ? 284 : 325, 145, this.tab1Compact ? this.width - 294 : this.width - 340, 20).build());
-            if (!hexText.equals(hexFull)) this.structConfigureBtn.setTooltip(net.minecraft.client.gui.components.Tooltip.create(Component.literal("Configure Hex & Structures")));
             this.reg1(this.structConfigureBtn, 145);
 
             this.undergroundAvgSurfaceYBox = this.addRenderableWidget(new EditBox(this.font, 230, 170, 50, 20, Component.literal("Avg Surface Y"))); this.reg1(this.undergroundAvgSurfaceYBox, 170);
@@ -304,7 +300,7 @@ public class TifWorldConfigScreen extends Screen {
             }
 
             this.popupAddBtn = this.addRenderableWidget(Button.builder(Component.literal("+ Add Node Entry"), b -> { syncCurrentUiToConfig(); ConfigManager.configData.biomeBuilder.rules.add(new ConfigManager.BiomeRule()); this.init(); }).bounds(this.width / 2 - 110, pY, 100, 20).build());
-            this.popupCloseBtn = this.addRenderableWidget(Button.builder(Component.literal("§aApply & Close"), b -> { syncCurrentUiToConfig(); this.isBiomePopupActive = false; this.init(); }).bounds(this.width / 2, pY, 100, 20).build());
+            this.popupCloseBtn = this.addRenderableWidget(Button.builder(Component.literal("§aApply & Close"), b -> { syncCurrentUiToConfig(); ConfigManager.save(); this.isBiomePopupActive = false; this.init(); }).bounds(this.width / 2, pY, 100, 20).build());
             this.backButton = this.addRenderableWidget(Button.builder(Component.literal("← Cancel / Back"), b -> { this.isBiomePopupActive = false; this.init(); }).bounds(this.width / 2 - 100, this.height - 30, 200, 20).build());
         }
 
@@ -314,12 +310,16 @@ public class TifWorldConfigScreen extends Screen {
             int slopeBoxX = 150;
             int slopeBoxWidth = this.width - slopeBoxX - 35;
 
-            this.slopeBaseThresholdBox = this.addRenderableWidget(new EditBox(this.font, slopeBoxX, pY, 100, 20, Component.literal("Threshold")));
-            this.slopeBaseThresholdBox.setValue(String.valueOf(ConfigManager.configData.terrainBuilder.baseSlopeThreshold));
+            this.slopeRockLineBox = this.addRenderableWidget(new EditBox(this.font, slopeBoxX, pY, 100, 20, Component.literal("Rock Line Y")));
+            this.slopeRockLineBox.setValue(String.valueOf(ConfigManager.configData.terrainBuilder.slopeRockLineY));
             pY += 25;
 
-            this.slopeYFactorBox = this.addRenderableWidget(new EditBox(this.font, slopeBoxX, pY, 100, 20, Component.literal("Y Factor")));
-            this.slopeYFactorBox.setValue(String.valueOf(ConfigManager.configData.terrainBuilder.slopeThresholdYFactor));
+            this.slopeBlendBox = this.addRenderableWidget(new EditBox(this.font, slopeBoxX, pY, 100, 20, Component.literal("Rock Blend")));
+            this.slopeBlendBox.setValue(String.valueOf(ConfigManager.configData.terrainBuilder.slopeRockBlendY));
+            pY += 25;
+
+            this.slopeAngleBox = this.addRenderableWidget(new EditBox(this.font, slopeBoxX, pY, 100, 20, Component.literal("Slope Angle")));
+            this.slopeAngleBox.setValue(String.valueOf(ConfigManager.configData.terrainBuilder.slopeAngleDeg));
             pY += 25;
 
             this.slopeBlockBox = this.addRenderableWidget(new EditBox(this.font, slopeBoxX, pY, slopeBoxWidth, 20, Component.literal("Block ID")));
@@ -333,10 +333,12 @@ public class TifWorldConfigScreen extends Screen {
             pY += 30;
 
             this.slopeCloseBtn = this.addRenderableWidget(Button.builder(Component.literal("§aApply & Close"), b -> {
-                try { ConfigManager.configData.terrainBuilder.baseSlopeThreshold = Integer.parseInt(slopeBaseThresholdBox.getValue()); } catch (Exception e) {}
-                try { ConfigManager.configData.terrainBuilder.slopeThresholdYFactor = Double.parseDouble(slopeYFactorBox.getValue()); } catch (Exception e) {}
+                try { ConfigManager.configData.terrainBuilder.slopeRockLineY = Integer.parseInt(slopeRockLineBox.getValue()); } catch (Exception e) {}
+                try { ConfigManager.configData.terrainBuilder.slopeRockBlendY = Math.max(1, Integer.parseInt(slopeBlendBox.getValue())); } catch (Exception e) {}
+                try { ConfigManager.configData.terrainBuilder.slopeAngleDeg = Math.max(1, Math.min(89, Integer.parseInt(slopeAngleBox.getValue()))); } catch (Exception e) {}
                 ConfigManager.configData.terrainBuilder.slopeBlock = slopeBlockBox.getValue();
                 ConfigManager.configData.terrainBuilder.slopeUnderBlock = slopeUnderBlockBox.getValue();
+                ConfigManager.save();
                 this.isSlopePopupActive = false; this.init();
             }).bounds(this.width / 2, pY, 100, 20).build());
 
@@ -361,7 +363,7 @@ public class TifWorldConfigScreen extends Screen {
                 uiStructPopupRows.add(row); pY += 25;
             }
             this.structPopupAddBtn = this.addRenderableWidget(Button.builder(Component.literal("+ Add Structure"), b -> { syncCurrentUiToConfig(); ConfigManager.configData.structureBuilder.rules.add(new ConfigManager.StructureRule()); this.init(); }).bounds(this.width / 2 - 110, pY, 100, 20).build());
-            this.structPopupCloseBtn = this.addRenderableWidget(Button.builder(Component.literal("§aApply & Close"), b -> { syncCurrentUiToConfig(); this.isStructurePopupActive = false; this.init(); }).bounds(this.width / 2, pY, 100, 20).build());
+            this.structPopupCloseBtn = this.addRenderableWidget(Button.builder(Component.literal("§aApply & Close"), b -> { syncCurrentUiToConfig(); ConfigManager.save(); this.isStructurePopupActive = false; this.init(); }).bounds(this.width / 2, pY, 100, 20).build());
             this.structBackButton = this.addRenderableWidget(Button.builder(Component.literal("← Cancel / Back"), b -> { this.isStructurePopupActive = false; this.init(); }).bounds(this.width / 2 - 100, this.height - 30, 200, 20).build());
         }
 
@@ -429,8 +431,9 @@ public class TifWorldConfigScreen extends Screen {
         }
 
         if (isSlopePopupActive) {
-            try { ConfigManager.configData.terrainBuilder.baseSlopeThreshold = Integer.parseInt(slopeBaseThresholdBox.getValue()); } catch (Exception e) {}
-            try { ConfigManager.configData.terrainBuilder.slopeThresholdYFactor = Double.parseDouble(slopeYFactorBox.getValue()); } catch (Exception e) {}
+            try { ConfigManager.configData.terrainBuilder.slopeRockLineY = Integer.parseInt(slopeRockLineBox.getValue()); } catch (Exception e) {}
+            try { ConfigManager.configData.terrainBuilder.slopeRockBlendY = Math.max(1, Integer.parseInt(slopeBlendBox.getValue())); } catch (Exception e) {}
+            try { ConfigManager.configData.terrainBuilder.slopeAngleDeg = Math.max(1, Math.min(89, Integer.parseInt(slopeAngleBox.getValue()))); } catch (Exception e) {}
             if (slopeBlockBox != null) ConfigManager.configData.terrainBuilder.slopeBlock = slopeBlockBox.getValue();
             if (slopeUnderBlockBox != null) ConfigManager.configData.terrainBuilder.slopeUnderBlock = slopeUnderBlockBox.getValue();
         }
@@ -525,13 +528,15 @@ public class TifWorldConfigScreen extends Screen {
 
             guiGraphics.drawCenteredString(this.font, "§eSlope Configuration", this.width / 2, 35, 0xFFFFFF);
 
-            guiGraphics.drawString(this.font, "§7Base Threshold (1-10):", 15, 93, 0xAAAAAA);
-            guiGraphics.drawString(this.font, "§7Height Factor (0.0 - 1.0):", 15, 118, 0xAAAAAA);
-            guiGraphics.drawString(this.font, "§7Slope Block ID:", 15, 143, 0xAAAAAA);
-            guiGraphics.drawString(this.font, "§7Under Block ID:", 15, 168, 0xAAAAAA);
+            guiGraphics.drawString(this.font, "§7Rock Line Y (-999999=off):", 15, 93, 0xAAAAAA);
+            guiGraphics.drawString(this.font, "§7Rock Blend (blocks):", 15, 118, 0xAAAAAA);
+            guiGraphics.drawString(this.font, "§7Slope Angle (deg, 1-89):", 15, 143, 0xAAAAAA);
+            guiGraphics.drawString(this.font, "§7Slope Block ID:", 15, 168, 0xAAAAAA);
+            guiGraphics.drawString(this.font, "§7Under Block ID:", 15, 193, 0xAAAAAA);
 
-            if (this.slopeBaseThresholdBox != null) this.slopeBaseThresholdBox.render(guiGraphics, mouseX, mouseY, partialTick);
-            if (this.slopeYFactorBox != null) this.slopeYFactorBox.render(guiGraphics, mouseX, mouseY, partialTick);
+            if (this.slopeRockLineBox != null) this.slopeRockLineBox.render(guiGraphics, mouseX, mouseY, partialTick);
+            if (this.slopeBlendBox != null) this.slopeBlendBox.render(guiGraphics, mouseX, mouseY, partialTick);
+            if (this.slopeAngleBox != null) this.slopeAngleBox.render(guiGraphics, mouseX, mouseY, partialTick);
             if (this.slopeBlockBox != null) this.slopeBlockBox.render(guiGraphics, mouseX, mouseY, partialTick);
             if (this.slopeUnderBlockBox != null) this.slopeUnderBlockBox.render(guiGraphics, mouseX, mouseY, partialTick);
 
@@ -682,14 +687,6 @@ public class TifWorldConfigScreen extends Screen {
         guiGraphics.drawCenteredString(this.font, this.title, this.width / 2, 5, 0xFFFFFF);
         this.tab1Btn.render(guiGraphics, mouseX, mouseY, partialTick); this.tab2Btn.render(guiGraphics, mouseX, mouseY, partialTick); this.tab3Btn.render(guiGraphics, mouseX, mouseY, partialTick); this.doneButton.render(guiGraphics, mouseX, mouseY, partialTick);
         renderTabContent(guiGraphics);
-        if (this.minecraft != null) {
-            for (var child : this.children()) {
-                if (child instanceof net.minecraft.client.gui.components.AbstractWidget w && w.visible && w.isHovered() && w.getTooltip() != null) {
-                    guiGraphics.renderTooltip(this.font, w.getTooltip().toCharSequence(this.minecraft), mouseX, mouseY);
-                    break;
-                }
-            }
-        }
     }
 
     private void updateRow1(EditBox name, EditBox path, Button b, Button d, int y, int t, int bot) {

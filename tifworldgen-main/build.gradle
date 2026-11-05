@@ -213,19 +213,19 @@ tasks.register('copyToMods') {
             modsDir.mkdirs()
         }
 
-        println "[WMAPGEN-MAIN] -> Čistím staré verzie v ${modsDir.absolutePath}..."
+        println "[WMAPGEN-MAIN] -> Cleaning old versions in ${modsDir.absolutePath}..."
         // Lib je teraz zabudovaná vnútri hlavného jaru (Jar-in-Jar),
         // takže mažeme VŠETKY staré tifworldgen jary vrátane samostatnej lib:
         fileTree(modsDir).matching {
             include 'tifworldgen-*.jar'
         }.each { it.delete() }
 
-        println "[WMAPGEN-MAIN] -> Kopírujem ${jarFile.name} do ${modsDir.absolutePath}..."
+        println "[WMAPGEN-MAIN] -> Copying ${jarFile.name} to ${modsDir.absolutePath}..."
         copy {
             from jarFile
             into modsDir
         }
-        println "[WMAPGEN-MAIN] -> ÚSPECH: ${jarFile.name} bol úspešne prekopírovaný!"
+        println "[WMAPGEN-MAIN] -> SUCCESS: ${jarFile.name} was copied successfully!"
     }
 }
 

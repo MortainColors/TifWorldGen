@@ -6,6 +6,7 @@ import com.example.tifworldgen.layers.ForestLayer;
 import com.example.tifworldgen.layers.StructureLayer;
 import com.example.tifworldgen.layers.WaterLayer;
 import com.example.tifworldgen.layers.utils.HeightMapReader;
+import com.example.tifworldgen.seasons.TifSeasonManager;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import net.minecraft.core.BlockPos;
@@ -65,6 +66,8 @@ public class TifChunkGenerator extends ChunkGenerator {
 
 
     private volatile long worldSeed = 0L;
+
+    private static final org.slf4j.Logger LOGGER = com.mojang.logging.LogUtils.getLogger();
 
     private final BiomeLayerGenerator biomeLayerGenerator;
     private final List<LayerGenerator> pipeline;
@@ -129,7 +132,7 @@ public class TifChunkGenerator extends ChunkGenerator {
         this.biomeLayerGenerator = new BiomeLayerGenerator(this.heightMapReader, this.waterLayer, this.forestLayer, this.biomeSource);
 
         this.pipeline = List.of(
-                new TerrainLayerGenerator(() -> this.heightMapReader),
+                new TerrainLayerGenerator(this.heightMapReader),
                 new WaterLayerGenerator(this.waterLayer),
                 new SeaLevelLayerGenerator()
         );
@@ -141,11 +144,23 @@ public class TifChunkGenerator extends ChunkGenerator {
 
 
     private void syncForestScale() {
-        if (this.heightMapReader != null && this.forestLayer != null) {
-            int heightW = this.heightMapReader.getTiffWidth();
+        if (this.heightMapReader == null) return;
+        int heightW = this.heightMapReader.getTiffWidth();
+        int heightH = this.heightMapReader.getTiffHeight();
+        if (heightW <= 0) return;
+
+        if (this.forestLayer != null) {
             int forestW = this.forestLayer.getTiffWidth();
-            if (heightW > 0 && forestW > 0) {
-                this.forestLayer.setScale((double) heightW / forestW);
+            int forestH = this.forestLayer.getTiffHeight();
+            if (forestW > 0 && forestH > 0) {
+                this.forestLayer.setScale((double) heightW / forestW, (double) heightH / forestH);
+            }
+        }
+        if (this.waterLayer != null) {
+            int waterW = this.waterLayer.getTiffWidth();
+            int waterH = this.waterLayer.getTiffHeight();
+            if (waterW > 0 && waterH > 0) {
+                this.waterLayer.setScale((double) heightW / waterW, (double) heightH / waterH);
             }
         }
     }
@@ -176,9 +191,7 @@ public class TifChunkGenerator extends ChunkGenerator {
     }
 
     public ColumnData getColumnData(int x, int z) {
-        if (this.heightMapReader == null || this.heightMapReader.getPath().isEmpty()) {
-            maybeUpdateReaders();
-        }
+        maybeUpdateReaders();
 
         if (this.heightMapReader != null && this.heightMapReader.isOutOfBounds(x, z)) {
             return new ColumnData(getMinY() - 10);
@@ -194,6 +207,21 @@ public class TifChunkGenerator extends ChunkGenerator {
     private boolean isHeightDataReady() {
         return this.heightMapReader != null && this.heightMapReader.isReady();
     }
+
+    /** Vanilla underground mode: a height map with a high minY (>= 40) gets stone,
+     *  caves and bedrock only down to Y -64, below that is plain void. Deep maps
+     *  (minY < 40) generate across the full world depth. */
+    public static int getUndergroundFloorY(int worldMinY) {
+        if (ConfigManager.configData.terrainBuilder.minY >= 40) {
+            return Math.max(worldMinY, -64);
+        }
+        return worldMinY;
+    }
+
+    /** DH pregen simulation mode (per thread): fill only the near-surface part
+     *  of the chunk instead of the full stone body - the LOD never looks at
+     *  deep blocks, so this massively speeds up simulated chunk building. */
+    public static final ThreadLocal<Boolean> SURFACE_ONLY_SIMULATION = ThreadLocal.withInitial(() -> Boolean.FALSE);
 
     @Override
     public CompletableFuture<ChunkAccess> fillFromNoise(Executor executor, Blender blender, RandomState randomState, StructureManager structureManager, ChunkAccess chunk) {
@@ -216,6 +244,22 @@ public class TifChunkGenerator extends ChunkGenerator {
             }
 
             int minY = getMinY();
+            int fillFloorY = getUndergroundFloorY(minY);
+            // DH pregen simulation: the LOD only needs the top blocks, so the
+            // stone body is not filled all the way down to the world floor -
+            // only ~8 blocks below the lowest surface of the chunk.
+            if (SURFACE_ONLY_SIMULATION.get()) {
+                int minTop = Integer.MAX_VALUE;
+                for (int x = 0; x < 16; x++) {
+                    for (int z = 0; z < 16; z++) {
+                        ColumnData col = chunkData[x][z];
+                        if (col.finalHeight < minY) continue;
+                        int top = col.finalHeight - (col.isWater ? Mth.clamp(col.waterDepth, 1, 16) : 0);
+                        if (top < minTop) minTop = top;
+                    }
+                }
+                if (minTop != Integer.MAX_VALUE) fillFloorY = Math.max(fillFloorY, minTop - 8);
+            }
             int maxHeight = minY + getGenDepth() - 1;
             int seaLevel = ConfigManager.configData.waterBuilder.seaLevel;
             LevelChunkSection[] sections = chunk.getSections();
@@ -247,7 +291,8 @@ public class TifChunkGenerator extends ChunkGenerator {
 
                         if (secMinY > Math.max(stoneTop, waterTop)) continue;
 
-                        int startY = Math.max(secMinY, minY);
+                        // below the underground floor is void - stone is filled only from it upward
+                        int startY = Math.max(secMinY, fillFloorY);
                         int endY = Math.min(secMaxY, Math.max(stoneTop, waterTop));
 
                         for (int y = startY; y <= endY; y++) {
@@ -289,8 +334,8 @@ public class TifChunkGenerator extends ChunkGenerator {
     }
 
     private void fillFlatFallback(ChunkAccess chunk) {
-        int minY = getMinY();
-        int top = Math.min(minY + getGenDepth() - 1, minY + 40);
+        int minY = getUndergroundFloorY(getMinY());
+        int top = Math.min(getMinY() + getGenDepth() - 1, minY + 40);
         BlockState stone = Blocks.STONE.defaultBlockState();
         LevelChunkSection[] sections = chunk.getSections();
         for (int secIdx = 0; secIdx < sections.length; secIdx++) {
@@ -334,9 +379,16 @@ public class TifChunkGenerator extends ChunkGenerator {
             @SuppressWarnings("unchecked")
             Holder<Biome>[] surfaceBiomeCache = new Holder[16];
 
-            chunk.fillBiomesFromNoise((biomeX, biomeY, biomeZ, sampler) -> {
-                Holder<Biome> vanillaBiome = this.biomeSource.getNoiseBiome(biomeX, biomeY, biomeZ, sampler);
+            // The wrapper is called only for underground cells and the fallback -
+            // surface cells skip it (they use surfaceBiomeCache). The fallback holder
+            // is computed once per chunk, not 16k times.
+            final UndergroundBiomeSourceWrapper undergroundSource = (UndergroundBiomeSourceWrapper) this.biomeSource;
+            final net.minecraft.world.level.biome.Climate.Sampler climateSampler = randomState.sampler();
+            final Holder<Biome> fallbackBiome = undergroundSource.getNoiseBiomeWithSurface(
+                    minX >> 2, (surfaceHeights[0][0] + 2) >> 2, minZ >> 2, climateSampler, surfaceHeights[0][0]);
+            final int undergroundFloor = getUndergroundFloorY(getMinY());
 
+            chunk.fillBiomesFromNoise((biomeX, biomeY, biomeZ, sampler) -> {
                 int blockY = biomeY << 2;
                 int localX = (biomeX << 2) & 15;
                 int localZ = (biomeZ << 2) & 15;
@@ -344,14 +396,17 @@ public class TifChunkGenerator extends ChunkGenerator {
                 int surfaceY = surfaceHeights[localX][localZ];
 
                 if (blockY < surfaceY - 12) {
-                    return vanillaBiome;
+                    if (blockY < undergroundFloor) {
+                        return this.biomeLayerGenerator.getVoidBiome(fallbackBiome);
+                    }
+                    return undergroundSource.getNoiseBiomeWithSurface(biomeX, biomeY, biomeZ, sampler, surfaceY);
                 }
 
                 int cacheIdx = ((localX >> 2) << 2) + (localZ >> 2);
                 if (surfaceBiomeCache[cacheIdx] == null) {
                     int blockX = minX + localX + 2;
                     int blockZ = minZ + localZ + 2;
-                    surfaceBiomeCache[cacheIdx] = this.biomeLayerGenerator.getBiome(blockX, blockZ, vanillaBiome);
+                    surfaceBiomeCache[cacheIdx] = this.biomeLayerGenerator.getBiome(blockX, blockZ, fallbackBiome);
                 }
 
                 return surfaceBiomeCache[cacheIdx];
@@ -367,108 +422,198 @@ public class TifChunkGenerator extends ChunkGenerator {
         }, executor);
     }
 
+    private void setSurfaceBlock(ChunkAccess chunk, BlockPos pos, BlockState state, boolean directWrite) {
+        if (!directWrite) {
+            chunk.setBlockState(pos, state, false);
+            return;
+        }
+        int secIndex = chunk.getSectionIndex(pos.getY());
+        net.minecraft.world.level.chunk.LevelChunkSection[] secs = chunk.getSections();
+        if (secIndex < 0 || secIndex >= secs.length) return;
+        net.minecraft.world.level.chunk.LevelChunkSection sec = secs[secIndex];
+        if (sec != null) sec.setBlockState(pos.getX() & 15, pos.getY() & 15, pos.getZ() & 15, state);
+    }
+
+    public static double computeRockFactor(int surfaceY) {
+        int rockLine = ConfigManager.configData.terrainBuilder.slopeRockLineY;
+        if (rockLine <= -999998) return 0.0;
+        int blend = Math.max(1, ConfigManager.configData.terrainBuilder.slopeRockBlendY);
+        return Math.max(0.0, Math.min(1.0, (surfaceY - (double) rockLine) / blend));
+    }
+
+    public static double computeSlopeThreshold(int surfaceY) {
+        int angleDeg = Math.max(1, Math.min(89, ConfigManager.configData.terrainBuilder.slopeAngleDeg));
+        return Math.tan(Math.toRadians(angleDeg)) * (1.0 - computeRockFactor(surfaceY));
+    }
+
     @Override
     public void buildSurface(WorldGenRegion region, StructureManager structureManager, RandomState randomState, ChunkAccess chunk) {
         try {
-        int minX = chunk.getPos().getMinBlockX();
-        int minZ = chunk.getPos().getMinBlockZ();
-        int minY = getMinY();
-        int maxHeight = minY + getGenDepth() - 1;
-        int seaLevel = ConfigManager.configData.waterBuilder.seaLevel;
+            applySurfaceToChunk(chunk, false);
+        } catch (Exception e) {
+            System.err.println("[TIFWORLDGEN] Failed to build surface for chunk " + chunk.getPos() + " (chunk left as stone): " + e);
+            e.printStackTrace();
+        }
+    }
 
-        int baseThreshold = ConfigManager.configData.terrainBuilder.baseSlopeThreshold;
-        double yFactor = ConfigManager.configData.terrainBuilder.slopeThresholdYFactor;
+    public void applySurfaceToChunk(ChunkAccess chunk) {
+        applySurfaceToChunk(chunk, false);
+    }
 
-        BlockState slopeState = Blocks.STONE.defaultBlockState();
-        Block slopeBlock = ForgeRegistries.BLOCKS.getValue(ResourceLocation.tryParse(ConfigManager.configData.terrainBuilder.slopeBlock));
-        if (slopeBlock != null) slopeState = slopeBlock.defaultBlockState();
+    public void applySurfaceToChunk(ChunkAccess chunk, boolean directWrite) {
+        applySurfaceToChunk(chunk, directWrite, TifSeasonManager.getPermanentSnowLineY());
+    }
 
-        BlockState slopeUnderState = Blocks.STONE.defaultBlockState();
-        Block slopeUnderBlock = ForgeRegistries.BLOCKS.getValue(ResourceLocation.tryParse(ConfigManager.configData.terrainBuilder.slopeUnderBlock));
-        if (slopeUnderBlock != null) slopeUnderState = slopeUnderBlock.defaultBlockState();
+    /**
+     * @param freezeLineY freeze line for snow placement; real generation
+     *                    uses the permanent line (stable snow base), the DH pregen
+     *                    overrides it with the current seasonal line so the LOD
+     *                    visually matches what the player sees (Serene Seasons + SRM).
+     */
+    public void applySurfaceToChunk(ChunkAccess chunk, boolean directWrite, int freezeLineY) {
+    int minX = chunk.getPos().getMinBlockX();
+    int minZ = chunk.getPos().getMinBlockZ();
+    int minY = getMinY();
+    int maxHeight = minY + getGenDepth() - 1;
+    int seaLevel = ConfigManager.configData.waterBuilder.seaLevel;
 
-        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 
-        for (int x = 0; x < 16; x++) {
-            for (int z = 0; z < 16; z++) {
-                int worldX = minX + x;
-                int worldZ = minZ + z;
-                ColumnData col = getColumnData(worldX, worldZ);
+    BlockState slopeState = Blocks.STONE.defaultBlockState();
+    Block slopeBlock = ForgeRegistries.BLOCKS.getValue(ResourceLocation.tryParse(ConfigManager.configData.terrainBuilder.slopeBlock));
+    if (slopeBlock != null) slopeState = slopeBlock.defaultBlockState();
 
-                if (col.finalHeight < minY) continue;
-                int clampedFinal = Math.min(maxHeight, Math.max(minY, col.finalHeight));
-                if (clampedFinal < minY) continue;
+    BlockState slopeUnderState = Blocks.STONE.defaultBlockState();
+    Block slopeUnderBlock = ForgeRegistries.BLOCKS.getValue(ResourceLocation.tryParse(ConfigManager.configData.terrainBuilder.slopeUnderBlock));
+    if (slopeUnderBlock != null) slopeUnderState = slopeUnderBlock.defaultBlockState();
 
-                int depth = col.isWater ? Mth.clamp(col.waterDepth, 1, 16) : 0;
-                int topSolidY = Math.max(minY, clampedFinal - depth);
+    BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 
-                int quartY = Mth.clamp((topSolidY + 2) >> 2, chunk.getMinSection() << 2, ((chunk.getMinSection() + chunk.getSections().length) << 2) - 1);
-                String biomePath = chunk.getNoiseBiome(x >> 2, quartY, z >> 2)
-                        .unwrapKey().map(key -> key.location().getPath()).orElse("");
+    boolean[][] steepMask = new boolean[16][16];
+    for (int x = 0; x < 16; x++) {
+        for (int z = 0; z < 16; z++) {
+            ColumnData c = getColumnData(minX + x, minZ + z);
+            if (c.finalHeight < minY || c.isWater) continue;
+            int h = c.finalHeight;
+            long eh = (long)(minX + x) * 341873128712L + (long)(minZ + z) * 132897987541L;
+            eh ^= eh >>> 13; eh *= 0x5BD1E995L; eh ^= eh >>> 15;
+            double jit = (eh & 0xFFFFL) / 65535.0 * 1.5;
+            double thr = computeSlopeThreshold(h) + jit * (1.0 - computeRockFactor(h));
+            steepMask[x][z] = Math.abs(getColumnData(minX + x + 1, minZ + z).finalHeight - h) > thr
+                    || Math.abs(getColumnData(minX + x - 1, minZ + z).finalHeight - h) > thr
+                    || Math.abs(getColumnData(minX + x, minZ + z + 1).finalHeight - h) > thr
+                    || Math.abs(getColumnData(minX + x, minZ + z - 1).finalHeight - h) > thr;
+        }
+    }
 
-                BlockState biomeSurface = null;
-                BlockState biomeUnder = null;
-                boolean snowLayer = false;
-                if (biomePath.contains("desert")) {
-                    biomeSurface = Blocks.SAND.defaultBlockState();
-                    biomeUnder = Blocks.SANDSTONE.defaultBlockState();
-                } else if (biomePath.equals("beach") || biomePath.equals("snowy_beach")) {
-                    biomeSurface = Blocks.SAND.defaultBlockState();
-                    biomeUnder = Blocks.SAND.defaultBlockState();
-                } else if (biomePath.startsWith("badlands")) {
-                    biomeSurface = Blocks.TERRACOTTA.defaultBlockState();
-                    biomeUnder = Blocks.TERRACOTTA.defaultBlockState();
-                } else if (biomePath.startsWith("snowy") || biomePath.equals("grove")
-                        || biomePath.equals("frozen_peaks") || biomePath.equals("jagged_peaks")
-                        || biomePath.equals("snowy_slopes")) {
-                    snowLayer = true;
-                }
+    for (int x = 0; x < 16; x++) {
+        for (int z = 0; z < 16; z++) {
+            int worldX = minX + x;
+            int worldZ = minZ + z;
+            ColumnData col = getColumnData(worldX, worldZ);
 
-                pos.set(x, topSolidY, z);
-                BlockState currentState = chunk.getBlockState(pos);
-                if (currentState.is(Blocks.STONE) || currentState.is(Blocks.DEEPSLATE)) {
+            if (col.finalHeight < minY) continue;
+            int clampedFinal = Math.min(maxHeight, Math.max(minY, col.finalHeight));
+            if (clampedFinal < minY) continue;
 
-                    long edgeHash = worldX * 341873128712L + worldZ * 132897987541L;
-                    edgeHash ^= edgeHash >>> 13; edgeHash *= 0x5BD1E995L; edgeHash ^= edgeHash >>> 15;
-                    double slopeJitter = (edgeHash & 0xFFFFL) / 65535.0 * 1.5;
+            int depth = col.isWater ? Mth.clamp(col.waterDepth, 1, 16) : 0;
+            int topSolidY = Math.max(minY, clampedFinal - depth);
 
-                    double dynamicThreshold = Math.max(1.0, baseThreshold - ((clampedFinal - minY) * yFactor)) + slopeJitter;
+            int quartY = Mth.clamp((topSolidY + 2) >> 2, chunk.getMinSection() << 2, ((chunk.getMinSection() + chunk.getSections().length) << 2) - 1);
+            String biomePath = chunk.getNoiseBiome(x >> 2, quartY, z >> 2)
+                    .unwrapKey().map(key -> key.location().getPath()).orElse("");
 
-                    int h = col.finalHeight;
-                    boolean isSteep = Math.abs(getColumnData(worldX + 1, worldZ).finalHeight - h) > dynamicThreshold ||
-                            Math.abs(getColumnData(worldX - 1, worldZ).finalHeight - h) > dynamicThreshold ||
-                            Math.abs(getColumnData(worldX, worldZ + 1).finalHeight - h) > dynamicThreshold ||
-                            Math.abs(getColumnData(worldX, worldZ - 1).finalHeight - h) > dynamicThreshold;
+            BlockState biomeSurface = null;
+            BlockState biomeUnder = null;
+            boolean snowLayer = false;
+            if (biomePath.equals("old_growth_pine_taiga") || biomePath.equals("old_growth_spruce_taiga")) {
+                // mega taiga: podzol + coarse dirt - the reddish-brown floor is
+                // its typical trait (distinguishes it from regular taiga in LOD too)
+                biomeSurface = Blocks.PODZOL.defaultBlockState();
+                biomeUnder = Blocks.COARSE_DIRT.defaultBlockState();
+            } else if (biomePath.contains("desert")) {
+                biomeSurface = Blocks.SAND.defaultBlockState();
+                biomeUnder = Blocks.SANDSTONE.defaultBlockState();
+            } else if (biomePath.equals("beach") || biomePath.equals("snowy_beach")) {
+                biomeSurface = Blocks.SAND.defaultBlockState();
+                biomeUnder = Blocks.SAND.defaultBlockState();
+            } else if (biomePath.startsWith("badlands")) {
+                biomeSurface = Blocks.TERRACOTTA.defaultBlockState();
+                biomeUnder = Blocks.TERRACOTTA.defaultBlockState();
+            } else if (biomePath.equals("stony_shore") || biomePath.equals("stony_peaks")
+                    || biomePath.equals("jagged_peaks")) {
+                biomeSurface = Blocks.STONE.defaultBlockState();
+                biomeUnder = Blocks.STONE.defaultBlockState();
+            } else if (biomePath.equals("frozen_peaks")) {
+                biomeSurface = Blocks.PACKED_ICE.defaultBlockState();
+                biomeUnder = Blocks.STONE.defaultBlockState();
+            } else if (biomePath.equals("snowy_slopes")) {
+                biomeSurface = Blocks.SNOW_BLOCK.defaultBlockState();
+                biomeUnder = Blocks.STONE.defaultBlockState();
+            } else if (biomePath.equals("windswept_gravelly_hills")) {
+                biomeSurface = Blocks.GRAVEL.defaultBlockState();
+                biomeUnder = Blocks.DIRT.defaultBlockState();
+            } else if (biomePath.equals("mangrove_swamp")) {
+                biomeSurface = Blocks.MUD.defaultBlockState();
+                biomeUnder = Blocks.MUDDY_MANGROVE_ROOTS.defaultBlockState();
+            } else if (biomePath.equals("mushroom_fields")) {
+                biomeSurface = Blocks.MYCELIUM.defaultBlockState();
+                biomeUnder = Blocks.DIRT.defaultBlockState();
+            } else if (biomePath.startsWith("snowy") || biomePath.equals("grove")
+                    || biomePath.equals("frozen_peaks") || biomePath.equals("jagged_peaks")
+                    || biomePath.equals("snowy_slopes")) {
+                snowLayer = true;
+            }
 
-                    if (col.isWater || clampedFinal < seaLevel) {
-                        chunk.setBlockState(pos, col.surfaceBlock, false);
-                    } else if (isSteep) {
-                        chunk.setBlockState(pos, slopeState, false);
+            pos.set(x, topSolidY, z);
+            BlockState currentState = chunk.getBlockState(pos);
+            if (currentState.is(Blocks.STONE) || currentState.is(Blocks.DEEPSLATE)) {
 
-                        pos.set(x, topSolidY - 1, z);
-                        if (chunk.getBlockState(pos).is(Blocks.STONE) || chunk.getBlockState(pos).is(Blocks.DEEPSLATE)) {
-                            chunk.setBlockState(pos, slopeUnderState, false);
-                        }
-                        pos.set(x, topSolidY, z);
-                    } else {
-                        chunk.setBlockState(pos, biomeSurface != null ? biomeSurface : col.surfaceBlock, false);
-                        if (snowLayer && topSolidY < maxHeight) {
-                            pos.set(x, topSolidY + 1, z);
-                            if (chunk.getBlockState(pos).isAir()) {
-                                chunk.setBlockState(pos, Blocks.SNOW.defaultBlockState(), false);
-                            }
-                            pos.set(x, topSolidY, z);
+                boolean isSteep = steepMask[x][z];
+                if (isSteep) {
+                    int stoneNeighbors = 0;
+                    for (int dx = -1; dx <= 1; dx++) {
+                        for (int dz = -1; dz <= 1; dz++) {
+                            int nx = x + dx, nz = z + dz;
+                            if (nx >= 0 && nx < 16 && nz >= 0 && nz < 16 && steepMask[nx][nz]) stoneNeighbors++;
                         }
                     }
+                    if (stoneNeighbors < 3) isSteep = false;
                 }
 
-                for (int i = 1; i <= 4; i++) {
+                boolean rockColumn;
+                if (col.isWater || clampedFinal < seaLevel) {
+                    setSurfaceBlock(chunk, pos, col.surfaceBlock, directWrite);
+                    rockColumn = false;
+                } else if (isSteep) {
+                    setSurfaceBlock(chunk, pos, slopeState, directWrite);
+                    rockColumn = true;
+                } else {
+                    setSurfaceBlock(chunk, pos, biomeSurface != null ? biomeSurface : col.surfaceBlock, directWrite);
+                    rockColumn = false;
+                }
+
+                // Snow via two paths: (1) a snowy-family biome from the rules,
+                // (2) above the freeze line. Real generation passes the
+                // permanent line (highest of the season config), the DH pregen
+                // the current seasonal one, so the LOD matches the visible world.
+                boolean freezeLineSnow = topSolidY >= freezeLineY;
+                if ((snowLayer || freezeLineSnow) && topSolidY < maxHeight && !col.isWater) {
+                    pos.set(x, topSolidY + 1, z);
+                    if (chunk.getBlockState(pos).isAir()) {
+                        setSurfaceBlock(chunk, pos, Blocks.SNOW.defaultBlockState(), directWrite);
+                    }
+                    pos.set(x, topSolidY, z);
+                }
+
+                int underDepth = rockColumn ? 6 : 4;
+                BlockState underReplacement = rockColumn ? slopeUnderState : (biomeUnder != null ? biomeUnder : col.underBlock);
+                for (int i = 1; i <= underDepth; i++) {
                     int y = topSolidY - i;
                     if (y >= minY) {
                         pos.set(x, y, z);
                         BlockState subState = chunk.getBlockState(pos);
                         if (subState.is(Blocks.STONE) || subState.is(Blocks.DEEPSLATE)) {
-                            chunk.setBlockState(pos, biomeUnder != null ? biomeUnder : col.underBlock, false);
+                            setSurfaceBlock(chunk, pos, underReplacement, directWrite);
                         } else {
                             break;
                         }
@@ -476,11 +621,8 @@ public class TifChunkGenerator extends ChunkGenerator {
                 }
             }
         }
-        } catch (Exception e) {
-            System.err.println("[TIFWORLDGEN] Failed to build surface for chunk " + chunk.getPos() + " (chunk left as stone): " + e);
-            e.printStackTrace();
-        }
     }
+}
 
     @Override
     public void applyCarvers(WorldGenRegion region, long seed, RandomState randomState, BiomeManager biomeManager, StructureManager structureManager, ChunkAccess chunk, GenerationStep.Carving carvingStep) {
@@ -507,7 +649,7 @@ public class TifChunkGenerator extends ChunkGenerator {
             e.printStackTrace();
         }
         try {
-            this.undergroundBiomeGenerator.decorateUndergroundBiomes(chunk, this, getMinY(), level.getSeed());
+            this.undergroundBiomeGenerator.decorateUndergroundBiomes(chunk, this, getUndergroundFloorY(getMinY()), level.getSeed());
         } catch (Exception e) {
             System.err.println("[TIFWORLDGEN] Failed underground biome decoration for chunk " + chunk.getPos() + ": " + e);
             e.printStackTrace();
@@ -534,7 +676,9 @@ public class TifChunkGenerator extends ChunkGenerator {
 
         for (int y = 0; y < generationHeight; y++) {
             int worldY = minY + y;
-            if (worldY <= stoneTop) {
+            if (worldY < getUndergroundFloorY(minY)) {
+                states[y] = Blocks.AIR.defaultBlockState();
+            } else if (worldY <= stoneTop) {
                 states[y] = Blocks.STONE.defaultBlockState();
             } else if (col.isWater && worldY <= clampedWater) {
                 states[y] = Blocks.WATER.defaultBlockState();
@@ -580,20 +724,54 @@ public class TifChunkGenerator extends ChunkGenerator {
             GeneratorSettings.CODEC.fieldOf("settings").forGetter(gen -> gen.settings)
     ).apply(instance, TifChunkGenerator::new));
 
-    @Override public int getMinY() { return settings.minY(); }
+    @Override public int getMinY() {
+        // With a vanilla underground layout we report the vanilla bottom -64 to structures.
+        // Vanilla piece code (StructurePiecesBuilder.moveBelowSeaLevel) picks the
+        // depth from [minY + height, seaLevel] - in a 4064-block tall world
+        // strongholds/mineshafts would fall up to 2000 blocks below the floor.
+        // Terrain is generated only down to the floor anyway (getUndergroundFloorY),
+        // so this breaks nothing.
+        return getUndergroundFloorY(settings.minY());
+    }
     @Override public int getGenDepth() { return settings.height(); }
     @Override public int getSeaLevel() {
-        if (ConfigManager.configData != null && ConfigManager.configData.waterBuilder != null) {
-            return ConfigManager.configData.waterBuilder.seaLevel;
+        int cfg = (ConfigManager.configData != null && ConfigManager.configData.waterBuilder != null)
+                ? ConfigManager.configData.waterBuilder.seaLevel : 63;
+        // Vanilla structures (mineshafts etc.) are anchored relative to sea
+        // level (moveBelowSeaLevel). A low seaLevel from config (e.g. 0 for a
+        // map without oceans) would push them below the underground floor,
+        // where the clamp removes them. With a vanilla underground layout we
+        // report the safe vanilla level; water generation reads the config directly.
+        if (cfg < 63 && getUndergroundFloorY(getMinY()) > getMinY()) {
+            return 63;
         }
-        return 63;
+        return cfg;
     }
 
     @Override
     public void createStructures(RegistryAccess registryAccess, ChunkGeneratorStructureState structureState, StructureManager structureManager, ChunkAccess chunk, StructureTemplateManager templateManager) {
         this.worldSeed = structureState.getLevelSeed();
+
+        // Vanilla structures (strongholds, villages, outposts...) only within
+        // the height map - outside it is void, nothing belongs there.
+        if (this.heightMapReader != null && this.heightMapReader.isOutOfBounds(
+                chunk.getPos().getMiddleBlockX(), chunk.getPos().getMiddleBlockZ())) {
+            return;
+        }
+
         try {
             super.createStructures(registryAccess, structureState, structureManager, chunk, templateManager);
+
+            // Underground floor: a structure must not reach below it (void).
+            // Mineshafts/strongholds anchor deep in the plugins - starts
+            // entirely below the floor are removed.
+            int undergroundFloor = getUndergroundFloorY(getMinY());
+            for (var entry : chunk.getAllStarts().entrySet()) {
+                var start = entry.getValue();
+                if (start != null && start.isValid() && start.getBoundingBox().minY() < undergroundFloor) {
+                    chunk.setStartForStructure(entry.getKey(), net.minecraft.world.level.levelgen.structure.StructureStart.INVALID_START);
+                }
+            }
 
             this.structureGenerator.filterStructures(chunk);
             this.undergroundStructureGenerator.filterUndergroundStructures(chunk);
@@ -644,6 +822,14 @@ public class TifChunkGenerator extends ChunkGenerator {
         return fallback;
     }
 
+    public Holder<Biome> getVoidBiome(Holder<Biome> fallback) {
+        return this.biomeLayerGenerator != null ? this.biomeLayerGenerator.getVoidBiome(fallback) : fallback;
+    }
+
+    public int getRuleForestType(int blockX, int blockZ) {
+        return this.biomeLayerGenerator != null ? this.biomeLayerGenerator.getRuleForestType(blockX, blockZ) : 0;
+    }
+
     public static class UndergroundBiomeSourceWrapper extends BiomeSource {
         private final BiomeSource delegate;
         private final UndergroundBiomeLayerGenerator undergroundBiomeGen;
@@ -672,6 +858,22 @@ public class TifChunkGenerator extends ChunkGenerator {
         @Override
         public Holder<Biome> getNoiseBiome(int quartX, int quartY, int quartZ, net.minecraft.world.level.biome.Climate.Sampler sampler) {
             int blockX = quartX << 2;
+            int blockZ = quartZ << 2;
+            int surfaceY = 64;
+            if (this.generator != null) {
+                surfaceY = this.generator.getColumnData(blockX, blockZ).finalHeight;
+            }
+            return getNoiseBiomeWithSurface(quartX, quartY, quartZ, sampler, surfaceY);
+        }
+
+        /**
+         * Same logic as getNoiseBiome, but surfaceY is precomputed
+         * (from the per-chunk cache in createBiomes). In tall worlds (~254
+         * sections) every quart cell would otherwise hit the region cache
+         * needlessly - ~16k lookups per chunk.
+         */
+        public Holder<Biome> getNoiseBiomeWithSurface(int quartX, int quartY, int quartZ, net.minecraft.world.level.biome.Climate.Sampler sampler, int surfaceY) {
+            int blockX = quartX << 2;
             int blockY = quartY << 2;
             int blockZ = quartZ << 2;
 
@@ -681,9 +883,8 @@ public class TifChunkGenerator extends ChunkGenerator {
             }
             this.undergroundBiomeGen.ensureInitialized(worldSeed);
 
-            int surfaceY = 64;
-            if (this.generator != null) {
-                surfaceY = this.generator.getColumnData(blockX, blockZ).finalHeight;
+            if (this.generator != null && blockY < TifChunkGenerator.getUndergroundFloorY(this.generator.getMinY())) {
+                return this.generator.getVoidBiome(delegate.getNoiseBiome(quartX, quartY, quartZ, sampler));
             }
 
             ResourceKey<Biome> undergroundKey = this.undergroundBiomeGen.getUndergroundBiomeKey(blockX, blockY, blockZ, surfaceY, worldSeed);
@@ -714,8 +915,21 @@ public class TifChunkGenerator extends ChunkGenerator {
         return this.worldSeed;
     }
 
+    private volatile long lastConfigFileMs = -1L;
+
     public synchronized void updateReadersIfNeeded() {
-        ConfigManager.load();
+        File cfg = ConfigManager.getConfigFile();
+        if (cfg != null && cfg.exists()) {
+            long ms = cfg.lastModified();
+            if (ms != lastConfigFileMs) {
+                boolean changedOnDisk = lastConfigFileMs != -1L;
+                lastConfigFileMs = ms;
+                ConfigManager.load();
+                if (changedOnDisk) {
+                    System.out.println("[TIFWORLDGEN] Config file change detected - reloaded automatically (no /tifworldgen reload needed).");
+                }
+            }
+        }
         if (ConfigManager.configData == null) return;
 
         String newHeightPath = resolveMapPath(ConfigManager.configData.terrainBuilder.buildFromMap, "");

@@ -76,11 +76,14 @@ public class UndergroundBiomeLayerGenerator {
 
         if ((surfaceY - wy) < 70) return false;
 
+        // Thresholds recalibrated to the actual NormalNoise output range: the old
+        // 0.38/0.52 were above the output range (deep_dark 0% coverage -> no
+        // place for an ancient city). Target: region ~25%, local ~8% coverage.
         double regionValue = deepDarkRegionNoise.getValue(wx * 0.003, 0.0, wz * 0.003);
-        if (regionValue < 0.38) return false;
+        if (regionValue < 0.25) return false;
 
         double localValue = deepDarkNoise.getValue(wx * 0.015, wy * 0.02, wz * 0.015);
-        return localValue > 0.52;
+        return localValue > 0.38;
     }
 
     public boolean isDripstoneCaveBlob(int wx, int wy, int wz) {

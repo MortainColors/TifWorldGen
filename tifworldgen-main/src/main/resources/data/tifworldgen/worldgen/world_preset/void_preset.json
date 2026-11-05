@@ -12,8 +12,29 @@
           "tiff_path": "maps/heightmap.tif",
           "water_tiff_path": "maps/watermap.tif",
           "forest_tiff_path": "maps/forestmap.tif",
-          "min_y": -64,
-          "height": 2096
+          "min_y": -2032,
+          "height": 4064
+        }
+      }
+    },
+    "minecraft:the_nether": {
+      "type": "minecraft:the_nether",
+      "generator": {
+        "type": "minecraft:noise",
+        "settings": "minecraft:nether",
+        "biome_source": {
+          "type": "minecraft:multi_noise",
+          "preset": "minecraft:nether"
+        }
+      }
+    },
+    "minecraft:the_end": {
+      "type": "minecraft:the_end",
+      "generator": {
+        "type": "minecraft:noise",
+        "settings": "minecraft:end",
+        "biome_source": {
+          "type": "minecraft:the_end"
         }
       }
     }

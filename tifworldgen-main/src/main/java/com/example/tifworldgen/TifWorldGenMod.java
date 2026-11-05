@@ -36,7 +36,7 @@ public class TifWorldGenMod {
 
     public TifWorldGenMod() {
         ConfigManager.init();
-        LOGGER.info("TIFWORLDGEN: Hlavný mod sa inicializuje...");
+        LOGGER.info("TIFWORLDGEN: Main mod initializing...");
 
         IEventBus modEventBus = FMLJavaModLoadingContext.get().getModEventBus();
 
@@ -44,9 +44,9 @@ public class TifWorldGenMod {
 
         if (ModList.get().isLoaded("distanthorizons")) {
             MinecraftForge.EVENT_BUS.register(BackgroundDHPreGenerator.class);
-            LOGGER.info("TIFWORLDGEN: Distant Horizons detekované – LOD pregenerácia povolená.");
+            LOGGER.info("TIFWORLDGEN: Distant Horizons detected - LOD pregeneration enabled.");
         } else {
-            LOGGER.info("TIFWORLDGEN: Distant Horizons nenájdené – LOD pregenerácia vypnutá.");
+            LOGGER.info("TIFWORLDGEN: Distant Horizons not found - LOD pregeneration disabled.");
         }
 
         MinecraftForge.EVENT_BUS.addListener(this::onServerStopped);
@@ -69,7 +69,7 @@ public class TifWorldGenMod {
 
         data.putBoolean("tifworld_center_spawn_done", true);
         player.teleportTo(level, 0.5D, surfaceY + 1.0D, 0.5D, 0.0F, 0.0F);
-        LOGGER.info("TIFWORLDGEN: Hráč {} spawnutý v strede mapy (0, {}, 0).", player.getName().getString(), surfaceY + 1);
+        LOGGER.info("TIFWORLDGEN: Player {} spawned at map center (0, {}, 0).", player.getName().getString(), surfaceY + 1);
     }
 
     private void onServerAboutToStart(ServerAboutToStartEvent event) {
@@ -90,7 +90,7 @@ public class TifWorldGenMod {
 
         BlockPos spawn = new BlockPos(0, surfaceY + 1, 0);
         overworld.setDefaultSpawnPos(spawn, 0.0F);
-        LOGGER.info("TIFWORLDGEN: World spawn nastavený do stredu mapy (0, {}, 0).", surfaceY + 1);
+        LOGGER.info("TIFWORLDGEN: World spawn set to map center (0, {}, 0).", surfaceY + 1);
     }
 
     private void onServerStopped(ServerStoppedEvent event) {
@@ -99,7 +99,7 @@ public class TifWorldGenMod {
                 try {
                     generator.close();
                 } catch (Exception e) {
-                    LOGGER.warn("TIFWORLDGEN: Nepodarilo sa zatvoriť čítače máp pre level", e);
+                    LOGGER.warn("TIFWORLDGEN: Failed to close map readers for level", e);
                 }
             }
         }

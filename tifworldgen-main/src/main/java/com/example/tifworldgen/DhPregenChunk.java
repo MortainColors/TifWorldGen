@@ -2,8 +2,8 @@
 package com.example.tifworldgen;
 
 import com.example.tifworldgen.TifChunkGenerator;
-import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Blocks;
@@ -12,121 +12,196 @@ import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.levelgen.blending.Blender;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraftforge.registries.ForgeRegistries;
 
 public class DhPregenChunk {
 
     public static LevelChunk buildSimulatedChunk(
             ServerLevel level, int chunkX, int chunkZ, int minY,
-            short[][] finalHeightCache, short[][] waterLevelCache, boolean[][] isWaterCache,
-            byte[][] surfaceTypeCache, byte[][] underTypeCache, byte[][] forestTypeCache,
-            int minBlockX, int minBlockZ
+            short[][] finalHeightCache, boolean[][] isWaterCache,
+            int minBlockX, int minBlockZ, int freezeLineY
     ) {
         LevelChunk memoryChunk = new LevelChunk(level, new ChunkPos(chunkX, chunkZ));
 
-        int startBlockX = chunkX * 16;
-        int startBlockZ = chunkZ * 16;
+        if (!(level.getChunkSource().getGenerator() instanceof TifChunkGenerator tiffGen)) {
+            return memoryChunk;
+        }
 
-        int sizeX = finalHeightCache.length;
-        int sizeZ = finalHeightCache[0].length;
+        var randomState = level.getChunkSource().randomState();
+        var structureManager = level.structureManager();
 
         try {
-            if (level.getChunkSource().getGenerator() instanceof TifChunkGenerator tiffGen) {
-                tiffGen.createBiomes(Runnable::run, level.getChunkSource().randomState(), Blender.empty(), level.structureManager(), memoryChunk);
-            }
-        } catch (Exception ignored) {}
+            tiffGen.createBiomes(Runnable::run, randomState, Blender.empty(), structureManager, memoryChunk);
+        } catch (Exception e) {
+            System.err.println("[TifWorldGen-DHPREGEN] createBiomes failed at [" + chunkX + "," + chunkZ + "]: " + e);
+        }
+        try {
+            // surface-only fill: the LOD never reads deep blocks, filling the
+            // whole stone body down to the world floor would be wasted work
+            TifChunkGenerator.SURFACE_ONLY_SIMULATION.set(Boolean.TRUE);
+            tiffGen.fillFromNoise(Runnable::run, Blender.empty(), randomState, structureManager, memoryChunk);
+        } catch (Exception e) {
+            System.err.println("[TifWorldGen-DHPREGEN] fillFromNoise failed at [" + chunkX + "," + chunkZ + "]: " + e);
+        } finally {
+            TifChunkGenerator.SURFACE_ONLY_SIMULATION.set(Boolean.FALSE);
+        }
+        try {
+            // directWrite=true: writes directly into LevelChunkSection (bypasses
+            // setBlockState and thus the Serene Seasons / snowundertrees mixins) -
+            // safe during parallel generation. freezeLineY = snapshot of the
+            // current seasonal line taken at pregeneration start.
+            tiffGen.applySurfaceToChunk(memoryChunk, true, freezeLineY);
+        } catch (Exception e) {
+            System.err.println("[TifWorldGen-DHPREGEN] applySurface failed at [" + chunkX + "," + chunkZ + "]: " + e);
+        }
+
+        placeTrees(tiffGen, memoryChunk, chunkX, chunkZ, finalHeightCache, isWaterCache, minBlockX, minBlockZ);
+
+        return memoryChunk;
+    }
+
+    /**
+     * Trees are deterministic based on world coordinates (the same tree in every chunk
+     * that sees it) and are drawn from roots in neighbouring chunks too (3-block margin),
+     * so canopies are never cut off by the chunk border.
+     */
+    private static void placeTrees(TifChunkGenerator tiffGen, LevelChunk memoryChunk,
+                                   int chunkX, int chunkZ,
+                                   short[][] finalHeightCache, boolean[][] isWaterCache,
+                                   int minBlockX, int minBlockZ) {
+        int sizeX = finalHeightCache.length;
+        int sizeZ = finalHeightCache[0].length;
+        int startBlockX = chunkX * 16;
+        int startBlockZ = chunkZ * 16;
 
         LevelChunkSection[] sections = memoryChunk.getSections();
         int minSectionIndex = memoryChunk.getMinSection();
 
-        for (int x = 0; x < 16; x++) {
-            for (int z = 0; z < 16; z++) {
-                int worldX = startBlockX + x;
-                int worldZ = startBlockZ + z;
-                int cacheX = worldX - minBlockX;
-                int cacheZ = worldZ - minBlockZ;
+        Holder<Biome> fallback = ForgeRegistries.BIOMES.getDelegate(new ResourceLocation("minecraft", "plains")).orElse(null);
 
-                if (cacheX < 0 || cacheX >= sizeX || cacheZ < 0 || cacheZ >= sizeZ) continue;
+        for (int wx = startBlockX - 3; wx <= startBlockX + 18; wx++) {
+            for (int wz = startBlockZ - 3; wz <= startBlockZ + 18; wz++) {
+                int cx = wx - minBlockX;
+                int cz = wz - minBlockZ;
+                if (cx < 0 || cx >= sizeX || cz < 0 || cz >= sizeZ) continue;
+                if (isWaterCache[cx][cz]) continue;
+                int terrainH = finalHeightCache[cx][cz];
 
-                int terrainH = finalHeightCache[cacheX][cacheZ];
-                BlockState surfaceState = getBlockStateFromByte(surfaceTypeCache[cacheX][cacheZ]);
-                BlockState underState = getBlockStateFromByte(underTypeCache[cacheX][cacheZ]);
-                boolean hasWater = isWaterCache[cacheX][cacheZ];
-                int wLevel = waterLevelCache[cacheX][cacheZ];
+                Holder<Biome> biomeHolder = tiffGen.getSurfaceBiomeAt(wx, wz, fallback);
+                if (biomeHolder == null) continue;
+                String biomePath = biomeHolder.unwrapKey().map(k -> k.location().getPath()).orElse("");
 
-                setBlockFast(sections, minSectionIndex, worldX, terrainH, worldZ, surfaceState);
+                // forestType in a rule is tri-state:
+                //   -1 = trees forbidden (nothing grows even with a forest biome)
+                //    0 = auto: the biome decides the tree species (default)
+                //    1 = broadleaf (birch in a birch biome, otherwise oak)
+                //    2 = spruce (grows mega tall in old_growth biomes)
+                int ruleForestType = tiffGen.getRuleForestType(wx, wz);
+                if (ruleForestType < 0) continue;
 
-                for (int y = terrainH - 1; y >= terrainH - 3; y--) {
-                    setBlockFast(sections, minSectionIndex, worldX, y, worldZ, underState);
-                }
-                for (int y = terrainH - 4; y >= terrainH - 5; y--) {
-                    setBlockFast(sections, minSectionIndex, worldX, y, worldZ, Blocks.STONE.defaultBlockState());
-                }
+                int species;
+                if (ruleForestType == 2) species = 2;
+                else if (ruleForestType == 1) species = biomePath.contains("birch") ? 3 : 1;
+                else species = treeSpeciesForBiome(biomePath);
+                if (species <= 0) continue;
 
-                int topY = hasWater ? wLevel : terrainH;
-                boolean isColdAndHigh = false;
+                float density = treeDensityForBiome(biomePath);
+                if (ruleForestType > 0 && density <= 0f) density = 0.10f; // the rule wants a forest, the biome alone does not guarantee one
 
-                if (topY >= 1300) {
-                    Holder<Biome> biomeHolder = memoryChunk.getNoiseBiome(worldX >> 2, topY >> 2, worldZ >> 2);
-                    if (biomeHolder != null) {
-                        isColdAndHigh = biomeHolder.value().coldEnoughToSnow(new BlockPos(worldX, topY, worldZ));
-                    }
-                }
+                long seed = ((long) wx * 341873128712L + (long) wz * 132897987541L) ^ 54918291823912L;
+                seed = (seed * 0x5DEECE66DL + 0xBL) & ((1L << 48) - 1);
+                float randFloat = (float) (seed >>> 24) / 16777216.0f;
+                if (randFloat >= density) continue;
 
-                if (hasWater) {
-                    int waterTop = Math.max(wLevel, terrainH);
-                    setBlockFast(sections, minSectionIndex, worldX, terrainH - 1, worldZ, surfaceState);
-                    for (int y = terrainH; y <= waterTop; y++) {
-                        if (y == waterTop && isColdAndHigh) {
-                            setBlockFast(sections, minSectionIndex, worldX, y, worldZ, Blocks.ICE.defaultBlockState());
-                        } else {
-                            setBlockFast(sections, minSectionIndex, worldX, y, worldZ, Blocks.WATER.defaultBlockState());
+                boolean rootInChunk = wx >= startBlockX && wx < startBlockX + 16 && wz >= startBlockZ && wz < startBlockZ + 16;
+
+                seed = (seed * 0x5DEECE66DL + 0xBL) & ((1L << 48) - 1);
+                int trunkMod = (int) ((seed >>> 24) % 3);
+
+                if (species == 2) {
+                    // old_growth (mega taiga): mix of ~2/3 giant + 1/3 regular
+                    // spruces - vanilla has no single tree type there
+                    boolean megaBiome = biomePath.equals("old_growth_pine_taiga")
+                            || biomePath.equals("old_growth_spruce_taiga");
+                    boolean mega = megaBiome && trunkMod != 0;
+                    int trunkHeight = mega ? 13 + Math.abs(trunkMod) * 2 : 7 + Math.abs(trunkMod);
+                    if (rootInChunk) {
+                        for (int h = 1; h <= trunkHeight; h++) {
+                            setBlockFast(sections, minSectionIndex, wx, terrainH + h, wz, Blocks.SPRUCE_LOG.defaultBlockState());
                         }
+                        setBlockFast(sections, minSectionIndex, wx, terrainH + trunkHeight, wz, Blocks.SPRUCE_LEAVES.defaultBlockState());
+                        setBlockFast(sections, minSectionIndex, wx, terrainH + trunkHeight + 1, wz, Blocks.SPRUCE_LEAVES.defaultBlockState());
                     }
-                    if (isColdAndHigh) {
-                        setBlockFast(sections, minSectionIndex, worldX, waterTop + 1, worldZ, Blocks.SNOW.defaultBlockState());
+                    if (mega) {
+                        drawLeafCircleFast(sections, minSectionIndex, wx, wz, terrainH + trunkHeight - 7, 3, Blocks.SPRUCE_LEAVES.defaultBlockState(), startBlockX, startBlockZ);
+                        drawLeafCircleFast(sections, minSectionIndex, wx, wz, terrainH + trunkHeight - 5, 3, Blocks.SPRUCE_LEAVES.defaultBlockState(), startBlockX, startBlockZ);
                     }
+                    drawLeafCircleFast(sections, minSectionIndex, wx, wz, terrainH + trunkHeight - 3, 2, Blocks.SPRUCE_LEAVES.defaultBlockState(), startBlockX, startBlockZ);
+                    drawLeafCircleFast(sections, minSectionIndex, wx, wz, terrainH + trunkHeight - 1, 1, Blocks.SPRUCE_LEAVES.defaultBlockState(), startBlockX, startBlockZ);
+                } else if (species == 3) {
+                    // old_growth_birch has tall birches like vanilla
+                    boolean tallBirch = biomePath.contains("old_growth");
+                    int trunkHeight = (tallBirch ? 7 : 5) + Math.abs(trunkMod % 2);
+                    if (rootInChunk) {
+                        for (int h = 1; h <= trunkHeight; h++) {
+                            setBlockFast(sections, minSectionIndex, wx, terrainH + h, wz, Blocks.BIRCH_LOG.defaultBlockState());
+                        }
+                        setBlockFast(sections, minSectionIndex, wx, terrainH + trunkHeight + 1, wz, Blocks.BIRCH_LEAVES.defaultBlockState());
+                    }
+                    for (int ly = -1; ly <= 0; ly++) {
+                        int radius = (ly == 0) ? 2 : 1;
+                        drawLeafCircleFast(sections, minSectionIndex, wx, wz, terrainH + trunkHeight + ly, radius, Blocks.BIRCH_LEAVES.defaultBlockState(), startBlockX, startBlockZ);
+                    }
+                } else if (species == 4) {
+                    // acacia: shorter trunk + flat wide canopy (savanna)
+                    int trunkHeight = 4 + Math.abs(trunkMod % 2);
+                    if (rootInChunk) {
+                        for (int h = 1; h <= trunkHeight; h++) {
+                            setBlockFast(sections, minSectionIndex, wx, terrainH + h, wz, Blocks.ACACIA_LOG.defaultBlockState());
+                        }
+                        setBlockFast(sections, minSectionIndex, wx, terrainH + trunkHeight + 1, wz, Blocks.ACACIA_LEAVES.defaultBlockState());
+                    }
+                    drawLeafCircleFast(sections, minSectionIndex, wx, wz, terrainH + trunkHeight, 3, Blocks.ACACIA_LEAVES.defaultBlockState(), startBlockX, startBlockZ);
+                    drawLeafCircleFast(sections, minSectionIndex, wx, wz, terrainH + trunkHeight - 1, 3, Blocks.ACACIA_LEAVES.defaultBlockState(), startBlockX, startBlockZ);
                 } else {
-                    if (isColdAndHigh) {
-                        setBlockFast(sections, minSectionIndex, worldX, terrainH + 1, worldZ, Blocks.SNOW.defaultBlockState());
-                    }
-
-                    int fType = forestTypeCache[cacheX][cacheZ];
-                    if (fType > 0) {
-                        long seed = ((long) worldX * 341873128712L + (long) worldZ * 132897987541L) ^ 54918291823912L;
-                        seed = (seed * 0x5DEECE66DL + 0xBL) & ((1L << 48) - 1);
-                        float randFloat = (float) (seed >>> 24) / 16777216.0f;
-
-                        if (randFloat < 0.12f) {
-                            seed = (seed * 0x5DEECE66DL + 0xBL) & ((1L << 48) - 1);
-                            int trunkMod = (int) ((seed >>> 24) % 3);
-
-                            if (fType == 2) {
-                                int trunkHeight = 6 + Math.abs(trunkMod);
-                                for (int h = 1; h <= trunkHeight; h++) {
-                                    setBlockFast(sections, minSectionIndex, worldX, terrainH + h, worldZ, Blocks.SPRUCE_LOG.defaultBlockState());
-                                }
-                                drawLeafCircleFast(sections, minSectionIndex, worldX, worldZ, terrainH + trunkHeight - 3, 2, Blocks.SPRUCE_LEAVES.defaultBlockState(), startBlockX, startBlockZ);
-                                drawLeafCircleFast(sections, minSectionIndex, worldX, worldZ, terrainH + trunkHeight - 1, 1, Blocks.SPRUCE_LEAVES.defaultBlockState(), startBlockX, startBlockZ);
-                                setBlockFast(sections, minSectionIndex, worldX, terrainH + trunkHeight, worldZ, Blocks.SPRUCE_LEAVES.defaultBlockState());
-                                setBlockFast(sections, minSectionIndex, worldX, terrainH + trunkHeight + 1, worldZ, Blocks.SPRUCE_LEAVES.defaultBlockState());
-                            } else {
-                                int trunkHeight = 4 + Math.abs(trunkMod % 2);
-                                for (int h = 1; h <= trunkHeight; h++) {
-                                    setBlockFast(sections, minSectionIndex, worldX, terrainH + h, worldZ, Blocks.OAK_LOG.defaultBlockState());
-                                }
-                                for (int ly = -1; ly <= 1; ly++) {
-                                    int radius = (ly == 0) ? 2 : 1;
-                                    drawLeafCircleFast(sections, minSectionIndex, worldX, worldZ, terrainH + trunkHeight + ly, radius, Blocks.OAK_LEAVES.defaultBlockState(), startBlockX, startBlockZ);
-                                }
-                                setBlockFast(sections, minSectionIndex, worldX, terrainH + trunkHeight + 2, worldZ, Blocks.OAK_LEAVES.defaultBlockState());
-                            }
+                    int trunkHeight = 4 + Math.abs(trunkMod % 2);
+                    if (rootInChunk) {
+                        for (int h = 1; h <= trunkHeight; h++) {
+                            setBlockFast(sections, minSectionIndex, wx, terrainH + h, wz, Blocks.OAK_LOG.defaultBlockState());
                         }
+                        setBlockFast(sections, minSectionIndex, wx, terrainH + trunkHeight + 2, wz, Blocks.OAK_LEAVES.defaultBlockState());
+                    }
+                    for (int ly = -1; ly <= 1; ly++) {
+                        int radius = (ly == 0) ? 2 : 1;
+                        drawLeafCircleFast(sections, minSectionIndex, wx, wz, terrainH + trunkHeight + ly, radius, Blocks.OAK_LEAVES.defaultBlockState(), startBlockX, startBlockZ);
                     }
                 }
             }
         }
+    }
 
-        return memoryChunk;
+    private static int treeSpeciesForBiome(String biomePath) {
+        if (biomePath.contains("birch")) return 3;
+        if (biomePath.contains("taiga") || biomePath.equals("grove")) return 2;
+        if (biomePath.equals("forest") || biomePath.equals("dark_forest") || biomePath.equals("flower_forest")) return 1;
+        if (biomePath.equals("savanna") || biomePath.equals("savanna_plateau")) return 4; // acacia
+        if (biomePath.startsWith("windswept")) return 2; // sparse spruces (the rate is controlled by density)
+        return 0;
+    }
+
+    private static float treeDensityForBiome(String biomePath) {
+        if (biomePath.equals("plains") || biomePath.equals("meadow") || biomePath.equals("snowy_plains")) return 0.0f;
+        // windswept hills are bare slopes - no trees (by request)
+        if (biomePath.equals("windswept_hills") || biomePath.equals("windswept_gravelly_hills")) return 0.0f;
+        // roughly half the original density: canopies must not merge into a solid band
+        if (biomePath.equals("old_growth_pine_taiga") || biomePath.equals("old_growth_spruce_taiga")) return 0.10f;
+        if (biomePath.contains("old_growth")) return 0.08f; // tall birches
+        if (biomePath.equals("dark_forest")) return 0.12f;
+        if (biomePath.contains("birch")) return 0.06f;
+        if (biomePath.equals("flower_forest")) return 0.02f;
+        if (biomePath.equals("windswept_forest")) return 0.04f;
+        if (biomePath.startsWith("savanna")) return 0.012f;
+        return 0.08f;
     }
 
     private static void setBlockFast(LevelChunkSection[] sections, int minSectionIndex, int worldX, int y, int worldZ, BlockState state) {
@@ -153,17 +228,6 @@ public class DhPregenChunk {
                     setBlockFast(sections, minSection, targetWorldX, y, targetWorldZ, leafState);
                 }
             }
-        }
-    }
-
-    private static BlockState getBlockStateFromByte(byte type) {
-        switch (type) {
-            case 0: return Blocks.GRASS_BLOCK.defaultBlockState();
-            case 1: return Blocks.DIRT.defaultBlockState();
-            case 2: return Blocks.SAND.defaultBlockState();
-            case 3: return Blocks.GRAVEL.defaultBlockState();
-            case 4: return Blocks.CLAY.defaultBlockState();
-            default: return Blocks.STONE.defaultBlockState();
         }
     }
 }

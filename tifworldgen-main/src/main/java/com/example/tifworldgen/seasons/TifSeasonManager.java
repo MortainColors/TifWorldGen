@@ -14,6 +14,8 @@ import sereneseasons.api.season.ISeasonState;
 @Mod.EventBusSubscriber(modid = "tifworldgen")
 public class TifSeasonManager {
 
+    private static final org.slf4j.Logger LOGGER = com.mojang.logging.LogUtils.getLogger();
+
     public enum Season { SPRING, SUMMER, AUTUMN, WINTER }
 
     public static volatile int CURRENT_FREEZE_LINE = 3000;
@@ -41,6 +43,25 @@ public class TifSeasonManager {
                 }
             }
         }
+    }
+
+    /**
+     * Permanent snow line: the highest freeze line across all seasons
+     * (usually the summer one). Snow above it never melts, which is why it is
+     * used for terrain generation (real generation and DH LOD) - the result is
+     * stable and independent of the season the world is generated in.
+     */
+    public static int getPermanentSnowLineY() {
+        try {
+            if (ConfigManager.configData != null && ConfigManager.configData.seasonBuilder != null) {
+                int summer = ConfigManager.configData.seasonBuilder.summerFreezeY;
+                int winter = ConfigManager.configData.seasonBuilder.winterFreezeY;
+                int springAutumn = ConfigManager.configData.seasonBuilder.springAutumnFreezeY;
+                return Math.max(summer, Math.max(winter, springAutumn));
+            }
+        } catch (Throwable ignored) {
+        }
+        return CURRENT_FREEZE_LINE;
     }
 
     public static void updateFreezeLine(Level level) {
@@ -76,7 +97,7 @@ public class TifSeasonManager {
             CURRENT_FREEZE_LINE = freezeLine;
 
             if (!seasonName.equals(lastSeasonName)) {
-                System.out.println("[TIF-SEASONS] 🌍 Synchronizácia so Serene Seasons úspešná. Nastavené na: " + seasonName + " (Y = " + freezeLine + ")");
+                LOGGER.info("[TIF-SEASONS] Serene Seasons sync successful. Set to: {} (Y = {})", seasonName, freezeLine);
                 lastSeasonName = seasonName;
             }
         } catch (Throwable t) {

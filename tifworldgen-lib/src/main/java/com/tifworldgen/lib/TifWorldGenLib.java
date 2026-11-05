@@ -11,7 +11,7 @@ public class TifWorldGenLib {
 
     public TifWorldGenLib() {
         bootstrapDirectories(FMLPaths.GAMEDIR.get().toFile());
-        System.out.println("[TIFWORLDGEN] Knižnica TifWorldGenLib pripravená (vlastný GeoTIFF čítač v čistej Jave, bez natívnych knižníc).");
+        System.out.println("[TIFWORLDGEN] TifWorldGenLib ready (custom GeoTIFF reader in pure Java, no native libraries).");
     }
 
     private static void bootstrapDirectories(File gameDir) {

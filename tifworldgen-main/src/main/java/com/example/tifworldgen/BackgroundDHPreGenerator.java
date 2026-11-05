@@ -1,6 +1,7 @@
 package com.example.tifworldgen;
 
 import com.example.tifworldgen.layers.utils.LayerSecurity;
+import com.example.tifworldgen.config.ConfigManager;
 import com.example.tifworldgen.generators.ColumnData;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 
@@ -12,8 +13,6 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.storage.LevelResource;
-import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.state.BlockState;
 import net.minecraftforge.event.RegisterCommandsEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
@@ -35,7 +34,76 @@ public class BackgroundDHPreGenerator {
     private static final AtomicBoolean isLoopRunning = new AtomicBoolean(false);
     private static volatile ServerPlayer activePlayer = null;
 
-    private static final Map<Long, Integer> processedChunksRegistry = new ConcurrentHashMap<>();
+    private static final Map<Long, Long> processedChunksRegistry = new ConcurrentHashMap<>();
+    private static long currentFingerprint = 0L;
+
+    /**
+     * Snapshot of the current seasonal freeze line taken at pregeneration start.
+     * DH LOD draws snow with it so it visually matches the real world, where
+     * Serene Seasons + SnowRealMagic place snow along the same line.
+     * If the season is not synced yet (line >= 2500), the permanent one is used.
+     */
+    private static volatile int pregenFreezeLine = 3000;
+
+    /**
+     * Backpressure for the DH chunk update queue. DH 2.4.5 silently discards
+     * the FURTHEST queued chunk when the queue exceeds 500 items
+     * (ChunkUpdateQueueManager.addItemToQueue -> popFurthest), so injecting
+     * thousands of chunks back-to-back from the worker pool loses most of
+     * them. Before each injection we wait until the queue drops below the
+     * safe limit. Reflection is used so the mod only compiles against the
+     * DH API; if the internals are unavailable we fall back to a fixed pause.
+     */
+    private static void waitForDhQueueSpace() {
+        try {
+            Class<?> cls = Class.forName("com.seibel.distanthorizons.core.api.internal.SharedApi");
+            java.lang.reflect.Field f = cls.getField("CHUNK_UPDATE_QUEUE_MANAGER");
+            Object mgr = f.get(null);
+            if (mgr == null) { Thread.sleep(5); return; }
+            java.lang.reflect.Method m = mgr.getClass().getMethod("getQueuedCount");
+            long deadline = System.currentTimeMillis() + 10_000;
+            while (((Integer) m.invoke(mgr)) > 300) {
+                if (System.currentTimeMillis() > deadline) return;
+                Thread.sleep(25);
+            }
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+        } catch (Throwable t) {
+            try { Thread.sleep(5); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+        }
+    }
+
+    private static long configFingerprint() {
+        int seasonalLine = com.example.tifworldgen.seasons.TifSeasonManager.CURRENT_FREEZE_LINE;
+        int permanentLine = com.example.tifworldgen.seasons.TifSeasonManager.getPermanentSnowLineY();
+        if (seasonalLine >= 2500) seasonalLine = permanentLine;
+        pregenFreezeLine = seasonalLine;
+
+        StringBuilder sb = new StringBuilder();
+        // v10: queue backpressure fix (DH was dropping most injections),
+        // surface-only chunk fill in simulation, real-chunk skip removed
+        // v9: windswept hills treeless, thinned forests (~1/2 density),
+        // v8: pipeline change (per-axis forest map scaling, exact min/max heights,
+        // edgeSmooth=0, new tree density/species, seasonal snow line in LOD)
+        sb.append("pipe=v10").append('|');
+        sb.append("snow=").append(permanentLine).append('/').append(seasonalLine).append('|');
+        sb.append("smooth=").append(ConfigManager.configData.biomeBuilder.edgeSmooth).append('|');
+        sb.append("maps=").append(ConfigManager.configData.terrainBuilder.buildFromMap)
+          .append('/').append(ConfigManager.configData.biomeBuilder.buildFromMap).append('|');
+        sb.append("gen=").append(genAboveYLevel).append('|');
+        sb.append("slope=").append(ConfigManager.configData.terrainBuilder.slopeRockLineY).append('/')
+          .append(ConfigManager.configData.terrainBuilder.slopeRockBlendY).append('/')
+          .append(ConfigManager.configData.terrainBuilder.slopeAngleDeg).append('/')
+          .append(ConfigManager.configData.terrainBuilder.slopeBlock).append('/')
+          .append(ConfigManager.configData.terrainBuilder.slopeUnderBlock).append('|');
+        sb.append("y=").append(ConfigManager.configData.terrainBuilder.minY).append('-').append(ConfigManager.configData.terrainBuilder.maxY).append('|');
+        for (ConfigManager.BiomeRule r : ConfigManager.configData.biomeBuilder.rules) {
+            if (r == null) { sb.append("n;"); continue; }
+            sb.append(r.ruleType).append(':').append(r.forestValue).append(':').append(r.hexColor)
+              .append(':').append(r.minY).append('-').append(r.maxY).append(':').append(r.targetBiome).append(';');
+        }
+        return sb.toString().hashCode();
+    }
     private static File activeWorldRegistryFile = null;
 
     private static final List<int[]> validTilesToProcess = new ArrayList<>();
@@ -44,9 +112,6 @@ public class BackgroundDHPreGenerator {
     private static short[][] tileFinalHeight = null;
     private static short[][] tileWaterLevel = null;
     private static boolean[][] tileIsWater = null;
-    private static byte[][] tileSurfaceType = null;
-    private static byte[][] tileUnderType = null;
-    private static byte[][] tileForestType = null;
     private static int tileMinBlockX, tileMinBlockZ;
 
     private static void loadRegistryFromDisk(ServerLevel level) {
@@ -63,13 +128,12 @@ public class BackgroundDHPreGenerator {
                 if (line.isEmpty()) continue;
 
                 if (line.contains(";")) {
-                    String[] parts = line.split(";");
-                    long key = Long.parseLong(parts[0]);
-                    int yBound = Integer.parseInt(parts[1]);
-                    processedChunksRegistry.put(key, yBound);
-                } else {
-                    long key = Long.parseLong(line);
-                    processedChunksRegistry.put(key, -64);
+                    try {
+                        String[] parts = line.split(";");
+                        long key = Long.parseLong(parts[0]);
+                        long fp = Long.parseLong(parts[1]);
+                        if (fp == currentFingerprint) processedChunksRegistry.put(key, fp);
+                    } catch (NumberFormatException ignored) {}
                 }
             }
             System.out.println("[TifWorldGen-DHPREGEN] Loaded " + processedChunksRegistry.size() + " smart chunk histories.");
@@ -78,11 +142,11 @@ public class BackgroundDHPreGenerator {
         }
     }
 
-    private static synchronized void batchSaveChunksToDisk(List<Long> chunkKeys, int yLevel) {
+    private static synchronized void batchSaveChunksToDisk(List<Long> chunkKeys, long fp) {
         if (activeWorldRegistryFile == null || chunkKeys.isEmpty()) return;
         try (PrintWriter writer = new PrintWriter(new BufferedWriter(new FileWriter(activeWorldRegistryFile, true)))) {
             for (long key : chunkKeys) {
-                writer.println(key + ";" + yLevel);
+                writer.println(key + ";" + fp);
             }
         } catch (IOException e) {
             System.err.println("[TifWorldGen-DHPREGEN] Could not save chunk batch to world folder: " + e.getMessage());
@@ -91,6 +155,7 @@ public class BackgroundDHPreGenerator {
 
     private static void prepareAndAnalyzeGrid(ServerPlayer player) {
         ServerLevel level = player.serverLevel();
+        currentFingerprint = configFingerprint();
         loadRegistryFromDisk(level);
 
         if (!(level.getChunkSource().getGenerator() instanceof TifChunkGenerator tiffGenerator)) {
@@ -125,7 +190,7 @@ public class BackgroundDHPreGenerator {
                 for (int cx = tStartCX; cx <= tEndCX; cx++) {
                     for (int cz = tStartCZ; cz <= tEndCZ; cz++) {
                         long k = ChunkPos.asLong(cx, cz);
-                        if (!processedChunksRegistry.containsKey(k) || processedChunksRegistry.get(k) > genAboveYLevel) {
+                        if (!processedChunksRegistry.containsKey(k)) {
                             tileNeedsWork = true;
                             break;
                         }
@@ -169,7 +234,7 @@ public class BackgroundDHPreGenerator {
                     for (int cx = tStartCX; cx <= tEndCX; cx++) {
                         for (int cz = tStartCZ; cz <= tEndCZ; cz++) {
                             long chunkKey = ChunkPos.asLong(cx, cz);
-                            if (!processedChunksRegistry.containsKey(chunkKey) || processedChunksRegistry.get(chunkKey) > genAboveYLevel) {
+                            if (!processedChunksRegistry.containsKey(chunkKey)) {
                                 emptyTileChunks.add(chunkKey);
                             }
                         }
@@ -177,10 +242,10 @@ public class BackgroundDHPreGenerator {
                     if (!emptyTileChunks.isEmpty()) {
                         synchronized (processedChunksRegistry) {
                             for (long key : emptyTileChunks) {
-                                processedChunksRegistry.put(key, genAboveYLevel);
+                                processedChunksRegistry.put(key, currentFingerprint);
                             }
                         }
-                        batchSaveChunksToDisk(emptyTileChunks, genAboveYLevel);
+                        batchSaveChunksToDisk(emptyTileChunks, currentFingerprint);
                     }
                 }
             }
@@ -188,12 +253,16 @@ public class BackgroundDHPreGenerator {
 
         int skippedTiles = totalTilesInGrid - validTilesToProcess.size();
         player.sendSystemMessage(Component.literal("§a§l[TifWorldGen-DHPREGEN] History mapped & Analysis complete!"), false);
+        player.sendSystemMessage(Component.literal("§7Config fingerprint: " + currentFingerprint + " (chunks with an old config are regenerated automatically)"), false);
+        player.sendSystemMessage(Component.literal("§7Snow line for LOD: §f" + pregenFreezeLine + " §7(current season; permanent: "
+                + com.example.tifworldgen.seasons.TifSeasonManager.getPermanentSnowLineY() + ")"), false);
         player.sendSystemMessage(Component.literal("§bTotal Tiles in Grid: §e" + totalTilesInGrid), false);
         player.sendSystemMessage(Component.literal("§bActive Tiles to Generate: §a" + validTilesToProcess.size()), false);
         player.sendSystemMessage(Component.literal("§bEmpty Tiles Skipped: §7" + skippedTiles), false);
     }
 
     private static void startPregenLoop(ServerPlayer player) {
+        currentFingerprint = configFingerprint();
         if (!LayerSecurity.isAuthorizedCaller()) {
             player.sendSystemMessage(Component.literal("§c[TifWorldGen-DHPREGEN] Access Denied!"), false);
             return;
@@ -215,6 +284,14 @@ public class BackgroundDHPreGenerator {
 
         player.sendSystemMessage(Component.literal("§e[TifWorldGen-DHPREGEN] Multi-Threaded Tiling Simulation started using pre-scanned map..."), false);
 
+        try {
+            if (DhApi.Delayed.worldProxy.getReadOnly()) {
+                player.sendSystemMessage(Component.literal("§c[TifWorldGen-DHPREGEN] WARNING: DH is in read-only mode - injected chunks are being discarded!"), false);
+                System.err.println("[TifWorldGen-DHPREGEN] DH worldProxy.getReadOnly() == true - injekcie sa ticho zahadzuju");
+            }
+        } catch (Throwable ignored) {
+        }
+
         Thread masterOrchestratorThread = new Thread(() -> {
             if (!(level.getChunkSource().getGenerator() instanceof TifChunkGenerator tiffGenerator)) {
                 isLoopRunning.set(false);
@@ -226,13 +303,14 @@ public class BackgroundDHPreGenerator {
             int processedChunks = (totalTilesInGrid - validTilesToProcess.size()) * TILE_SIZE * TILE_SIZE;
             int nextReportPercent = 5;
 
-            int cores = Math.max(1, Runtime.getRuntime().availableProcessors() - 1);
-            ExecutorService chunkExecutor = Executors.newFixedThreadPool(cores, new java.util.concurrent.ThreadFactory() {
-                private final java.util.concurrent.atomic.AtomicInteger counter = new java.util.concurrent.atomic.AtomicInteger(1);
-                @Override
-                public Thread newThread(Runnable r) {
-                    return new Thread(r, "WMap-DH-Worker-" + counter.getAndIncrement());
-                }
+            // Full parallel speed: chunks are independent (each has its own
+            // LevelChunk), surface goes through directWrite (no setBlockState mixins)
+            // and the DH API overwriteChunkDataAsync has its own safe queue.
+            int workerThreads = Math.max(2, Math.min(8, Runtime.getRuntime().availableProcessors() - 1));
+            ExecutorService chunkExecutor = Executors.newFixedThreadPool(workerThreads, r -> {
+                Thread t = new Thread(r, "WMap-DH-ChunkWorker");
+                t.setDaemon(true);
+                return t;
             });
 
             int activeTileCounter = 0;
@@ -276,92 +354,85 @@ public class BackgroundDHPreGenerator {
                 tileFinalHeight = new short[sizeX][sizeZ];
                 tileWaterLevel = new short[sizeX][sizeZ];
                 tileIsWater = new boolean[sizeX][sizeZ];
-                tileSurfaceType = new byte[sizeX][sizeZ];
-                tileUnderType = new byte[sizeX][sizeZ];
-                tileForestType = new byte[sizeX][sizeZ];
 
                 for (int bx = 0; bx < sizeX; bx++) {
                     for (int bz = 0; bz < sizeZ; bz++) {
-                        int wX = minBX + bx;
-                        int wZ = minBZ + bz;
-                        ColumnData col = tiffGenerator.getColumnData(wX, wZ);
+                        ColumnData col = tiffGenerator.getColumnData(minBX + bx, minBZ + bz);
                         tileFinalHeight[bx][bz] = (short) col.finalHeight;
                         tileWaterLevel[bx][bz] = (short) col.waterLevel;
                         tileIsWater[bx][bz] = col.isWater;
-                        tileSurfaceType[bx][bz] = getBlockTypeByte(col.surfaceBlock);
-                        tileUnderType[bx][bz] = getBlockTypeByte(col.underBlock);
-                        tileForestType[bx][bz] = tiffGenerator.getForestLayer() != null ? (byte) tiffGenerator.getForestLayer().getForestType(wX, wZ) : 0;
                     }
                 }
 
-                List<Future<?>> futures = new ArrayList<>();
-                List<Long> newlyProcessedInTile = new ArrayList<>();
+                List<Long> newlyProcessedInTile = java.util.Collections.synchronizedList(new ArrayList<>());
 
                 final int finalSizeX = sizeX;
                 final int finalSizeZ = sizeZ;
 
+                java.util.List<long[]> pendingChunks = new ArrayList<>();
                 for (int cx = tStartCX; cx <= tEndCX; cx++) {
                     for (int cz = tStartCZ; cz <= tEndCZ; cz++) {
                         long chunkKey = ChunkPos.asLong(cx, cz);
-
-                        if (processedChunksRegistry.containsKey(chunkKey) && processedChunksRegistry.get(chunkKey) <= genAboveYLevel) {
+                        if (processedChunksRegistry.containsKey(chunkKey)) {
                             processedChunks++;
-                            continue;
+                        } else {
+                            pendingChunks.add(new long[]{chunkKey, cx, cz});
                         }
-
-                        final int finalCx = cx;
-                        final int finalCz = cz;
-                        final long finalChunkKey = chunkKey;
-
-                        futures.add(chunkExecutor.submit(() -> {
-                            try {
-                                boolean chunkHasTerrainAboveY = false;
-                                int chStartBX = finalCx * 16;
-                                int chStartBZ = finalCz * 16;
-
-                                for (int x = 0; x < 16; x++) {
-                                    for (int z = 0; z < 16; z++) {
-                                        int cacheX = (chStartBX + x) - tileMinBlockX;
-                                        int cacheZ = (chStartBZ + z) - tileMinBlockZ;
-                                        if (cacheX >= 0 && cacheX < finalSizeX && cacheZ >= 0 && cacheZ < finalSizeZ) {
-                                            int highestPoint = tileFinalHeight[cacheX][cacheZ];
-                                            if (tileIsWater[cacheX][cacheZ]) {
-                                                highestPoint = Math.max(highestPoint, tileWaterLevel[cacheX][cacheZ]);
-                                            }
-                                            if (highestPoint >= genAboveYLevel) {
-                                                chunkHasTerrainAboveY = true;
-                                                break;
-                                            }
-                                        }
-                                    }
-                                    if (chunkHasTerrainAboveY) break;
-                                }
-
-                                if (chunkHasTerrainAboveY) {
-                                    injectSurfaceToDistantHorizons(level, finalCx, finalCz, tiffGenerator.getMinY());
-                                }
-
-                                synchronized (newlyProcessedInTile) {
-                                    newlyProcessedInTile.add(finalChunkKey);
-                                }
-                            } catch (Exception e) {
-                                System.err.println("[TifWorldGen-DHPREGEN] Thread injection error at [" + finalCx + "," + finalCz + "]: " + e.getMessage());
-                            }
-                        }));
                     }
                 }
 
-                for (Future<?> future : futures) {
-                    try { future.get(); } catch (Exception e) { e.printStackTrace(); }
+                List<Future<?>> chunkFutures = new ArrayList<>();
+                for (long[] entry : pendingChunks) {
+                    final long[] e = entry;
+                    chunkFutures.add(chunkExecutor.submit(() -> {
+                        try {
+                            int cx = (int) e[1];
+                            int cz = (int) e[2];
+
+                            boolean chunkHasTerrainAboveY = false;
+                            int chStartBX = cx * 16;
+                            int chStartBZ = cz * 16;
+
+                            for (int x = 0; x < 16 && !chunkHasTerrainAboveY; x++) {
+                                for (int z = 0; z < 16; z++) {
+                                    int cacheX = (chStartBX + x) - tileMinBlockX;
+                                    int cacheZ = (chStartBZ + z) - tileMinBlockZ;
+                                    if (cacheX >= 0 && cacheX < finalSizeX && cacheZ >= 0 && cacheZ < finalSizeZ) {
+                                        int highestPoint = tileFinalHeight[cacheX][cacheZ];
+                                        if (tileIsWater[cacheX][cacheZ]) {
+                                            highestPoint = Math.max(highestPoint, tileWaterLevel[cacheX][cacheZ]);
+                                        }
+                                        if (highestPoint >= genAboveYLevel) {
+                                            chunkHasTerrainAboveY = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (chunkHasTerrainAboveY) {
+                                injectSurfaceToDistantHorizons(level, cx, cz, tiffGenerator.getMinY());
+                            }
+
+                            newlyProcessedInTile.add(e[0]);
+                        } catch (Exception ex) {
+                            System.err.println("[TifWorldGen-DHPREGEN] Chunk injection error at [" + e[1] + "," + e[2] + "]: " + ex.getMessage());
+                            newlyProcessedInTile.add(e[0]);
+                        }
+                    }));
+                }
+
+                for (Future<?> f : chunkFutures) {
+                    try { f.get(); } catch (Exception ignored) {}
                 }
 
                 if (!newlyProcessedInTile.isEmpty()) {
                     synchronized (processedChunksRegistry) {
                         for (long key : newlyProcessedInTile) {
-                            processedChunksRegistry.put(key, genAboveYLevel);
+                            processedChunksRegistry.put(key, currentFingerprint);
                         }
                     }
-                    batchSaveChunksToDisk(newlyProcessedInTile, genAboveYLevel);
+                    batchSaveChunksToDisk(newlyProcessedInTile, currentFingerprint);
                     processedChunks += newlyProcessedInTile.size();
                 }
 
@@ -397,48 +468,66 @@ public class BackgroundDHPreGenerator {
         System.out.println("[TifWorldGen-DHPREGEN] Progress: " + percent + "%");
     }
 
+    private static volatile com.seibel.distanthorizons.api.interfaces.world.IDhApiLevelWrapper cachedLevelWrapper = null;
+    private static volatile String cachedLevelWrapperDim = null;
+    private static volatile ServerLevel cachedLevelWrapperOwner = null;
+    private static final java.util.concurrent.atomic.AtomicLong dhRejects = new java.util.concurrent.atomic.AtomicLong();
+
+    /** DH level wrapper lookup is relatively expensive (allocates a list +
+     *  string match) - cached per concrete ServerLevel instance. When switching
+     *  to another world/rejoining, the wrapper must be refreshed, otherwise
+     *  DH injections silently fall into a dead level. */
+    private static com.seibel.distanthorizons.api.interfaces.world.IDhApiLevelWrapper resolveLevelWrapper(ServerLevel level) {
+        String dimensionName = level.dimension().location().toString();
+        com.seibel.distanthorizons.api.interfaces.world.IDhApiLevelWrapper w = cachedLevelWrapper;
+        if (w != null && level == cachedLevelWrapperOwner && dimensionName.equals(cachedLevelWrapperDim)) return w;
+
+        for (com.seibel.distanthorizons.api.interfaces.world.IDhApiLevelWrapper wrapper :
+                DhApi.Delayed.worldProxy.getAllLoadedLevelsWithDimensionNameLike(dimensionName)) {
+            w = wrapper;
+            break;
+        }
+        if (w == null) {
+            try { w = DhApi.Delayed.worldProxy.getSinglePlayerLevel(); } catch (IllegalStateException e) { return null; }
+        }
+        if (w != null) {
+            cachedLevelWrapper = w;
+            cachedLevelWrapperDim = dimensionName;
+            cachedLevelWrapperOwner = level;
+        }
+        return w;
+    }
+
     private static void injectSurfaceToDistantHorizons(ServerLevel level, int chunkX, int chunkZ, int minY) {
         if (DhApi.Delayed.terrainRepo == null || DhApi.Delayed.worldProxy == null) return;
 
-        String dimensionName = level.dimension().location().toString();
-        com.seibel.distanthorizons.api.interfaces.world.IDhApiLevelWrapper levelWrapper = null;
-        for (com.seibel.distanthorizons.api.interfaces.world.IDhApiLevelWrapper wrapper :
-                DhApi.Delayed.worldProxy.getAllLoadedLevelsWithDimensionNameLike(dimensionName)) {
-            levelWrapper = wrapper;
-            break;
-        }
-        if (levelWrapper == null) {
-            try { levelWrapper = DhApi.Delayed.worldProxy.getSinglePlayerLevel(); } catch (IllegalStateException e) { return; }
-        }
+        com.seibel.distanthorizons.api.interfaces.world.IDhApiLevelWrapper levelWrapper = resolveLevelWrapper(level);
+        if (levelWrapper == null) return;
+
+        // Keep DH's internal update queue below its 500-item cap, otherwise
+        // DH silently drops the furthest queued chunks and LODs go missing.
+        waitForDhQueueSpace();
 
         net.minecraft.world.level.chunk.LevelChunk simulatedChunk =
                 com.example.tifworldgen.DhPregenChunk.buildSimulatedChunk(
                         level, chunkX, chunkZ, minY,
-                        tileFinalHeight, tileWaterLevel, tileIsWater,
-                        tileSurfaceType, tileUnderType, tileForestType,
-                        tileMinBlockX, tileMinBlockZ
+                        tileFinalHeight, tileIsWater,
+                        tileMinBlockX, tileMinBlockZ, pregenFreezeLine
                 );
 
         Object[] dataPackage = new Object[] { simulatedChunk, level };
         try {
-            DhApi.Delayed.terrainRepo.overwriteChunkDataAsync(levelWrapper, dataPackage);
+            var result = DhApi.Delayed.terrainRepo.overwriteChunkDataAsync(levelWrapper, dataPackage);
+            if (result != null && !result.success && dhRejects.incrementAndGet() <= 3) {
+                System.err.println("[TifWorldGen-DHPREGEN] DH rejected chunk [" + chunkX + "," + chunkZ + "]: " + result.message);
+            }
         } catch (Exception e) {
             System.err.println("[TifWorldGen-DHPREGEN] DH API data injection failed: " + e.getMessage());
         }
     }
 
-    private static byte getBlockTypeByte(BlockState state) {
-        if (state == Blocks.GRASS_BLOCK.defaultBlockState()) return 0;
-        if (state == Blocks.DIRT.defaultBlockState()) return 1;
-        if (state == Blocks.SAND.defaultBlockState()) return 2;
-        if (state == Blocks.GRAVEL.defaultBlockState()) return 3;
-        if (state == Blocks.CLAY.defaultBlockState()) return 4;
-        return 5;
-    }
-
     private static void clearTileCache() {
         tileFinalHeight = null; tileWaterLevel = null; tileIsWater = null;
-        tileSurfaceType = null; tileUnderType = null; tileForestType = null;
         System.gc();
     }
 

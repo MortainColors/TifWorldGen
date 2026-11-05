@@ -52,12 +52,20 @@ public class UndergroundLayerGenerator {
         this.initialized = true;
     }
 
+    /** The underground is generated down to vanilla depth (Y -64) when the height
+     *  map has a "normally" high minY (>= 40) - same as in a regular world.
+     *  Deep maps (minY < 40) generate caves down to the world bottom. */
+    private static int computeCaveFloorY(int worldMinY) {
+        return TifChunkGenerator.getUndergroundFloorY(worldMinY);
+    }
+
     public void generate(ChunkAccess chunk, NoiseRouter noiseRouter, TifChunkGenerator generator, long seed, StructureManager structureManager) {
         ensureInitialized(seed);
 
         int minX = chunk.getPos().getMinBlockX();
         int minZ = chunk.getPos().getMinBlockZ();
         int minBuildHeight = chunk.getMinBuildHeight();
+        int caveFloorY = computeCaveFloorY(minBuildHeight);
 
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 
@@ -82,7 +90,7 @@ public class UndergroundLayerGenerator {
 
         Beardifier beardifier = (structureManager != null) ? Beardifier.forStructuresInChunk(structureManager, chunk.getPos()) : null;
 
-        int cellsY = (maxTop - minBuildHeight) / CH + 1;
+        int cellsY = (maxTop - caveFloorY) / CH + 1;
         double[][][] grid = new double[5][5][cellsY + 1];
 
         for (int i = 0; i <= 4; i++) {
@@ -92,7 +100,7 @@ public class UndergroundLayerGenerator {
                 int surfY = surfaceMap[Math.min(i * CW, 15)][Math.min(k * CW, 15)];
 
                 for (int cy = 0; cy <= cellsY; cy++) {
-                    int y = minBuildHeight + cy * CH;
+                    int y = caveFloorY + cy * CH;
                     if (y > surfY) {
                         grid[i][k][cy] = 1.0;
                         continue;
@@ -136,12 +144,12 @@ public class UndergroundLayerGenerator {
                             int maxCaveY = surfaceY - SURFACE_BUFFER;
 
                             for (int ly = 0; ly < CH; ly++) {
-                                int y = minBuildHeight + cy * CH + ly;
+                                int y = caveFloorY + cy * CH + ly;
                                 if (y > surfaceY) continue;
 
                                 pos.set(wx, y, wz);
 
-                                if (y <= minBuildHeight + 4) {
+                                if (y <= caveFloorY + 4) {
                                     chunk.setBlockState(pos, bedrock, false);
                                     continue;
                                 }
@@ -157,7 +165,7 @@ public class UndergroundLayerGenerator {
 
                                     if (isCaveSpace) {
                                         boolean isWater = aquiferGen.isWaterSource(wx, y, wz);
-                                        BlockState finalState = isWater ? water : (y < minBuildHeight + 12 ? lava : caveAir);
+                                        BlockState finalState = isWater ? water : (y < caveFloorY + 12 ? lava : caveAir);
 
                                         if (!isWater && (finalState == caveAir || finalState == lava)) {
                                             boolean touchesWater = false;

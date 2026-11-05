@@ -3,9 +3,10 @@
 > ## AKO POUŽIŤ TENTO SÚBOR
 > 1. Sekcia **PROJECT INFO** = hodnoty pre formuláre (nelepiť nikam ako text)
 > 2. Sekcia **DESCRIPTION** = skopíruj DOCELA (od `# TifWorldGen` po koniec) do Description poľa cez `</>` source mód
-> 3. **Obrázky**: najprv uploadni do Galerie projektu (Edit → Gallery), potom na každý obrázok klikni pravým → *Copy image address* → nahrad ním `SEM_URL_OBRAZKA_X` v popise
-> 4. **Donate odkazy**: už vyplnené (Ko-fi: ko-fi.com/modulak, Patreon: patreon.com/c/Modulak)
-> 5. Banner 1600×400 px odporúčam spraviť (napr. z rozrezaného screenshotu + logo)
+> 3. **Obrázky (dôležité pri schvaľovaní!):** riadky s `SEM_URL_BANNERU` / `SEM_URL_OBRAZKA_1` / `SEM_URL_OBRAZKA_2` pred schválením **KOMPLETNE VYMAŽ** – placeholdery sú rozbité linky a moderácia ich zamietne. Až po schválení uploadni obrázky do Galérie (Edit → Gallery), klikni pravým → *Copy image address* a riadky s obrázkami pridaj späť s reálnymi URL.
+> 4. **Badge „Downloads" / „Game Versions"** pridaj až PO schválení (kým projekt nie je verejný, odkazujú na 404)
+> 5. **Donate odkazy**: už vyplnené (Ko-fi: ko-fi.com/modulak, Patreon: patreon.com/c/Modulak) – pred odoslaním over, že Ko-fi stránka je verejná
+> 6. Banner 1600×400 px odporúčam spraviť (napr. z rozrezaného screenshotu + logo)
 
 ---
 
@@ -48,13 +49,16 @@
 
 **Build the real world in Minecraft – from your own GIS data.**
 
-![Banner](SEM_URL_BANNERU)
+![License](https://img.shields.io/badge/License-All%20Rights%20Reserved-informational)
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-Buy%20me%20a%20coffee-F16061?logo=ko-fi)](https://ko-fi.com/modulak)
+[![Patreon](https://img.shields.io/badge/Patreon-Become%20a%20patron-FF424D?logo=patreon)](https://www.patreon.com/c/Modulak)
 
+<!-- PO SCHVÁLENÍ pridaj späť tieto badge + banner/obrázky z galérie:
 [![Modrinth Downloads](https://img.shields.io/modrinth/dt/tifworldgen?label=Downloads&logo=modrinth)](https://modrinth.com/mod/tifworldgen)
 [![Modrinth Game Versions](https://img.shields.io/modrinth/game-versions/tifworldgen?logo=modrinth)](https://modrinth.com/mod/tifworldgen)
-[![License](https://img.shields.io/badge/License-All%20Rights%20Reserved-informational)](https://modrinth.com/mod/tifworldgen)
-[![Ko-fi](https://img.shields.io/badge/Ko--fi-Buy%20me%20a%20coffee-F16061?logo=ko-fi)](https://ko-fi.com/modulak)
-[![Patreon](https://img.shields.io/badge/-Become%20a%20patron-FF424D?logo=patreon)](SEM_PATREON_URL)
+![Banner](SEM_URL_BANNERU)
+![Real terrain with rivers](SEM_URL_OBRAZKA_1)  ...atď
+-->
 
 </div>
 
@@ -62,9 +66,9 @@
 
 TifWorldGen replaces vanilla world generation with **your own GIS data**. Feed it a heightmap of your country, region or city and it builds a 1:1 Minecraft world – hills, valleys, rivers, lakes and real forest coverage – powered by a **built-in pure-Java GeoTIFF engine** (no external libraries, no native code, works on Windows, Linux and macOS).
 
-Built and tested on a full real-world dataset: the entire **Slovakia DMR** terrain model (73,000 × 48,000 blocks, 14 GB GeoTIFF).
+Built and tested on a full real-world dataset: parts of the **Slovakia DMR** terrain model (73,000 × 48,000 blocks, 14 GB GeoTIFF).
 
-![Real terrain with rivers](SEM_URL_OBRAZKA_1)
+<!-- PO SCHVÁLENÍ sem vlož obrázok: ![Real terrain with rivers](SEM_URL_OBRAZKA_1) -->
 
 ## 🔒 Privacy
 
@@ -81,20 +85,20 @@ TifWorldGen collects **nothing** – no telemetry, no analytics, no network acce
 - 🔭 **Distant Horizons LOD pregeneration** – `/tifworldgen dhpregen` fills DH with terrain, rivers and trees without generating real chunks
 - ⚙️ **In-game config GUI** (press **O**) – map import with native file browser, biome rule editor with presets, slope & water tuning
 
-![Biomes](SEM_URL_OBRAZKA_2)
+<!-- PO SCHVÁLENÍ sem vlož obrázok: ![Biomes](SEM_URL_OBRAZKA_2) -->
 
 ## 📦 Installation
 
 > ℹ️ **This guide applies to the latest version (0.1.0-beta1 and newer).** Older alpha builds required external GDAL libraries – the current version needs nothing extra.
 
-**1.** Install **Forge 47.x** for Minecraft **1.20.1** and drop both jars into `mods/`:
-- `tifworldgen-<version>.jar` + `tifworldgen-lib-<version>.jar`
+**1.** Install **Forge 47.x** for Minecraft **1.20.1** and drop the downloaded jar into `mods/`:
+- `tifworldgen-<version>-all.jar` (all-in-one – the library is bundled inside, **no second jar needed**)
 
 **2.** Install dependencies:
 
 | Mod | Required | Why |
 |---|---|---|
-| [Serene Seasons](https://modrinth.com/mod/serene-seasons) (+ GlitchCore) | ✅ Yes | seasonal snow line integration |
+| [Serene Seasons](https://modrinth.com/mod/serene-seasons) (+ [GlitchCore](https://modrinth.com/mod/glitchcore)) | ✅ Yes | seasonal snow line integration |
 | [Distant Horizons](https://modrinth.com/mod/distanthorizons) | 🔵 Optional | LOD pregeneration |
 
 **3.** That's it – no native libraries, no system packages, nothing else to install. The GeoTIFF reader is built into the mod (pure Java, BigTIFF files over 100 GB supported).
@@ -122,7 +126,7 @@ TifWorldGen collects **nothing** – no telemetry, no analytics, no network acce
 
 [Distant Horizons](https://modrinth.com/mod/distanthorizons) LOD integration · [Serene Seasons](https://modrinth.com/mod/serene-seasons) compatibility · terrain test data: Slovakia DMR.
 
-If you enjoy the mod, consider supporting development:
+If you enjoy the mod, please consider supporting development as I am a single developer:
 
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20me%20on%20Ko--fi-F16061?style=for-the-badge&logo=ko-fi)](https://ko-fi.com/modulak) [![Patreon](https://img.shields.io/badge/Patreon-Become%20a%20patron-FF424D?style=for-the-badge&logo=patreon)](https://www.patreon.com/c/Modulak)
 
