@@ -80,12 +80,53 @@ public class BackgroundDHPreGenerator {
         pregenFreezeLine = seasonalLine;
 
         StringBuilder sb = new StringBuilder();
+        // v25: lake level from the IMMEDIATE rim (direct land neighbors of
+        // the body) at the 25th percentile - border marches crossed river
+        // outlets and returned valley floors, sinking lakes far below their
+        // real banks; rim spots below the level are sealed instead
+        // v24: lake level at the exact rim minimum (was 2nd percentile -
+        // still above some rim pixels), gentler depth (cap 5/noise 7, ramp
+        // +1 per 5 blocks) so lakes read closer to their banks
+        // v23: lake flood fill cap raised 24k -> 100k cells - the biggest
+        // Canada lake (36559 cells) was cut in two, each half got a
+        // different level and the water stepped down at the seam
+        // v22: bed clamp actually fixed (Math.max picked config minY over the
+        // floor - the bed was still clamped to terrain minY), depth contours
+        // bent by wave noise (no more concentric block rings), gentler ramp
+        // v21: lake level near the MINIMUM rim height (percentile was above
+        // some rim spots -> lakes spilled), gentler depth ramp (flat 1 block
+        // for ~4 blocks from the shore), grass leak patch in the fill
+        // v20: gentler depth ramp (+1 per 3 blocks), bed clamp moved to the
+        // world floor (terrain minY - 128) so low lakes carve their full ramp
+        // independent of config minY, shore seal extended to 8 neighbors
+        // v19: flat lake surfaces - flood fill over LAKE cells only (cannot
+        // crawl through narrow rivers), level = low percentile of border
+        // bank heights, depth ramp from the lake shore; shore seal sits
+        // exactly on the water level (no extra +1 block step)
+        // v18: watercourse algorithm - level from the shore land pixels (min
+        // bank height), per-pixel march distance drives the depth ramp
+        // (1 at the shore, cap 6 + bed noise up to 9), shore seal kept
+        // v17: deeper lake carving (up to 16) + grass shore seal: edge land
+        // pixels are raised to waterLevel + 1 so water cannot leak sideways
+        // v16: DEM nodata holes over water no longer dry the ponds - the
+        // level comes from valid water neighbors, min 1 block of water kept
+        // v15: water reverted to the first rework (3x3 leveling + shore-distance
+        // carving + soft banks) - the later leveling experiments removed
+        // v14: water level anchored to shore/edge pixels (their Y +- a few
+        // blocks), deep interior follows wider shore rings - one algorithm
+        // for rivers and lakes, terraces average into ramps
+        // v13: water fix - streams follow the terrain again (original behavior,
+        // 1-3 carved), only lake interiors get a locally leveled surface
+        // v12: water rework - carved beds by shore distance (lakes up to 6 deep),
+        // locally leveled water surfaces, soft banks, ocean floor materials
+        // v11: relative underground floor (terrain minY - 128), bedrock +
+        // deepslate always placed by the terrain fill (caves on or off)
         // v10: queue backpressure fix (DH was dropping most injections),
         // surface-only chunk fill in simulation, real-chunk skip removed
         // v9: windswept hills treeless, thinned forests (~1/2 density),
         // v8: pipeline change (per-axis forest map scaling, exact min/max heights,
         // edgeSmooth=0, new tree density/species, seasonal snow line in LOD)
-        sb.append("pipe=v10").append('|');
+        sb.append("pipe=v25").append('|');
         sb.append("snow=").append(permanentLine).append('/').append(seasonalLine).append('|');
         sb.append("smooth=").append(ConfigManager.configData.biomeBuilder.edgeSmooth).append('|');
         sb.append("maps=").append(ConfigManager.configData.terrainBuilder.buildFromMap)
@@ -511,7 +552,7 @@ public class BackgroundDHPreGenerator {
         net.minecraft.world.level.chunk.LevelChunk simulatedChunk =
                 com.example.tifworldgen.DhPregenChunk.buildSimulatedChunk(
                         level, chunkX, chunkZ, minY,
-                        tileFinalHeight, tileIsWater,
+                        tileIsWater,
                         tileMinBlockX, tileMinBlockZ, pregenFreezeLine
                 );
 

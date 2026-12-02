@@ -133,7 +133,7 @@ public class TifChunkGenerator extends ChunkGenerator {
 
         this.pipeline = List.of(
                 new TerrainLayerGenerator(this.heightMapReader),
-                new WaterLayerGenerator(this.waterLayer),
+                new WaterLayerGenerator(this.waterLayer, this.heightMapReader),
                 new SeaLevelLayerGenerator()
         );
     }
@@ -208,14 +208,50 @@ public class TifChunkGenerator extends ChunkGenerator {
         return this.heightMapReader != null && this.heightMapReader.isReady();
     }
 
-    /** Vanilla underground mode: a height map with a high minY (>= 40) gets stone,
-     *  caves and bedrock only down to Y -64, below that is plain void. Deep maps
-     *  (minY < 40) generate across the full world depth. */
+    /** Underground layout is RELATIVE to the map's minimum surface height:
+     *  the underground spans UNDERGROUND_DEPTH blocks below terrain minY
+     *  (top DEEPSLATE_DEPTH-of-it stone, bottom part deepslate) with a
+     *  BEDROCK_LAYERS-layer bedrock floor at the very bottom. Below the
+     *  floor is plain void. Example: minY 64 -> floor at Y -64 (64 stone +
+     *  64 deepslate); minY 0 -> floor at Y -128. */
+    public static final int UNDERGROUND_DEPTH = 128;
+    public static final int DEEPSLATE_DEPTH = 64;
+    public static final int BEDROCK_LAYERS = 4;
+    /** Vertical size of the noisy stone/deepslate transition band (+/- half of it). */
+    public static final int DEEPSLATE_BLEND = 12;
+
     public static int getUndergroundFloorY(int worldMinY) {
-        if (ConfigManager.configData.terrainBuilder.minY >= 40) {
-            return Math.max(worldMinY, -64);
-        }
-        return worldMinY;
+        int terrainMinY = (ConfigManager.configData != null && ConfigManager.configData.terrainBuilder != null)
+                ? ConfigManager.configData.terrainBuilder.minY
+                : worldMinY + UNDERGROUND_DEPTH;
+        return Math.max(worldMinY, terrainMinY - UNDERGROUND_DEPTH);
+    }
+
+    /** Deterministic hash noise in [0, 1) for a block position. */
+    private static double blockNoise(int x, int y, int z) {
+        long hash = Mth.getSeed(x, y, z);
+        return ((hash >>> 16) & 0xFFFFL) / 65536.0;
+    }
+
+    /** Bedrock height of a column (1..BEDROCK_LAYERS): the bottom layer is
+     *  always solid bedrock, the layers above fade out per column with
+     *  deterministic noise - the classic jagged vanilla bedrock floor. */
+    public static int bedrockHeightAt(int blockX, int blockZ) {
+        return 1 + (int) (blockNoise(blockX, 0, blockZ) * BEDROCK_LAYERS);
+    }
+
+    /** Stone vs deepslate with a natural noisy transition instead of a flat
+     *  line: always deepslate below the band, always stone above it, and a
+     *  coarse blob noise + fine dither blend across DEEPSLATE_BLEND blocks
+     *  around deepslateTopY. */
+    public static boolean isDeepslateAt(int blockX, int y, int blockZ, int deepslateTopY) {
+        int half = DEEPSLATE_BLEND / 2;
+        if (y <= deepslateTopY - half) return true;
+        if (y >= deepslateTopY + half) return false;
+        double factor = (deepslateTopY + half - y) / (double) DEEPSLATE_BLEND;
+        double blob = blockNoise(blockX >> 3, y >> 3, blockZ >> 3) * 0.20; // coarse blobs
+        double dither = blockNoise(blockX, y, blockZ) * 0.10;              // fine grain
+        return (factor * 0.70 + blob + dither) > 0.5;
     }
 
     /** DH pregen simulation mode (per thread): fill only the near-surface part
@@ -245,6 +281,9 @@ public class TifChunkGenerator extends ChunkGenerator {
 
             int minY = getMinY();
             int fillFloorY = getUndergroundFloorY(minY);
+            // material boundaries are anchored to the real underground floor
+            // even when the DH simulation raises the fill floor
+            final int realFloorY = fillFloorY;
             // DH pregen simulation: the LOD only needs the top blocks, so the
             // stone body is not filled all the way down to the world floor -
             // only ~8 blocks below the lowest surface of the chunk.
@@ -254,7 +293,8 @@ public class TifChunkGenerator extends ChunkGenerator {
                     for (int z = 0; z < 16; z++) {
                         ColumnData col = chunkData[x][z];
                         if (col.finalHeight < minY) continue;
-                        int top = col.finalHeight - (col.isWater ? Mth.clamp(col.waterDepth, 1, 16) : 0);
+                        // water beds are already carved into finalHeight
+                        int top = col.finalHeight;
                         if (top < minTop) minTop = top;
                     }
                 }
@@ -266,6 +306,13 @@ public class TifChunkGenerator extends ChunkGenerator {
 
             BlockState stone = Blocks.STONE.defaultBlockState();
             BlockState water = Blocks.WATER.defaultBlockState();
+            // Underground column (relative to the floor): jagged bedrock at the
+            // very bottom (fading per column), then deepslate with a noisy
+            // transition band, then stone up to the surface. Placed here so it
+            // exists even with caves disabled.
+            BlockState bedrock = Blocks.BEDROCK.defaultBlockState();
+            BlockState deepslate = Blocks.DEEPSLATE.defaultBlockState();
+            int deepslateTopY = realFloorY + DEEPSLATE_DEPTH - 1;
 
             for (int secIdx = 0; secIdx < sections.length; secIdx++) {
                 LevelChunkSection section = sections[secIdx];
@@ -280,11 +327,12 @@ public class TifChunkGenerator extends ChunkGenerator {
 
                         if (col.finalHeight < minY) continue;
 
+                        // water beds are already carved into finalHeight by the
+                        // water layer; the water surface is col.waterLevel
                         int height = Math.min(maxHeight, col.finalHeight);
-                        int depth = col.isWater ? Mth.clamp(col.waterDepth, 1, 16) : 0;
-                        int stoneTop = Math.max(minY - 1, height - depth);
+                        int stoneTop = Math.max(minY - 1, height);
                         int waterTop = col.isWater
-                                ? Math.max(height, Math.min(maxHeight, seaLevel))
+                                ? Math.min(maxHeight, Math.max(col.waterLevel, seaLevel))
                                 : Math.min(maxHeight, seaLevel);
 
                         if (waterTop < stoneTop) waterTop = stoneTop;
@@ -297,10 +345,63 @@ public class TifChunkGenerator extends ChunkGenerator {
 
                         for (int y = startY; y <= endY; y++) {
                             if (y <= stoneTop) {
-                                section.setBlockState(x, y & 15, z & 15, stone, false);
+                                BlockState solid;
+                                int relFloor = y - realFloorY;
+                                if (relFloor < bedrockHeightAt(minX + x, minZ + z)) {
+                                    // jagged bedrock floor: 1..BEDROCK_LAYERS per column
+                                    solid = bedrock;
+                                } else if (y <= deepslateTopY + DEEPSLATE_BLEND
+                                        && isDeepslateAt(minX + x, y, minZ + z, deepslateTopY)) {
+                                    solid = deepslate;
+                                } else {
+                                    solid = stone;
+                                }
+                                section.setBlockState(x, y & 15, z & 15, solid, false);
                             } else {
                                 section.setBlockState(x, y & 15, z & 15, water, false);
                             }
+                        }
+                    }
+                }
+            }
+
+            // LEAK PATCH: a water block at level Y must never look at AIR in
+            // an adjacent LAND column at the same level (it would pour out).
+            // For every water column, the 4 in-chunk land neighbors whose top
+            // solid block sits below the water level get dirt filled up to
+            // level-1 and a grass block at the level itself. (Neighbors in
+            // other chunks are handled by the shore seal in the water layer.)
+            BlockState patchGrass = Blocks.GRASS_BLOCK.defaultBlockState();
+            BlockState patchDirt = Blocks.DIRT.defaultBlockState();
+            for (int x = 0; x < 16; x++) {
+                for (int z = 0; z < 16; z++) {
+                    ColumnData col = chunkData[x][z];
+                    if (!col.isWater) continue;
+                    int level = Math.min(maxHeight, Math.max(col.waterLevel, seaLevel));
+                    if (level <= col.finalHeight) continue;
+
+                    int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+                    for (int[] d : dirs) {
+                        int nx = x + d[0];
+                        int nz = z + d[1];
+                        if (nx < 0 || nx > 15 || nz < 0 || nz > 15) continue;
+                        ColumnData nb = chunkData[nx][nz];
+                        if (nb.isWater) continue;
+                        if (nb.finalHeight >= level || nb.finalHeight < minY) continue;
+
+                        int secIdx = (level >> 4) - chunk.getMinSection();
+                        LevelChunkSection sec = sections[secIdx];
+                        if (sec == null) continue;
+                        // dirt pillar up to just below the level, grass on top
+                        for (int y = nb.finalHeight + 1; y < level; y++) {
+                            int sIdx = (y >> 4) - chunk.getMinSection();
+                            if (sIdx < 0 || sIdx >= sections.length || sections[sIdx] == null) continue;
+                            if (sections[sIdx].getBlockState(nx, y & 15, nz & 15).isAir()) {
+                                sections[sIdx].setBlockState(nx, y & 15, nz & 15, patchDirt, false);
+                            }
+                        }
+                        if (sec.getBlockState(nx, level & 15, nz & 15).isAir()) {
+                            sec.setBlockState(nx, level & 15, nz & 15, patchGrass, false);
                         }
                     }
                 }
@@ -311,11 +412,9 @@ public class TifChunkGenerator extends ChunkGenerator {
                     ColumnData col = chunkData[x][z];
                     if (col.finalHeight < minY) continue;
 
-                    int height = Math.min(maxHeight, col.finalHeight);
-                    int depth = col.isWater ? Mth.clamp(col.waterDepth, 1, 16) : 0;
-                    int stoneTopY = Math.max(minY - 1, height - depth);
+                    int stoneTopY = Math.max(minY - 1, Math.min(maxHeight, col.finalHeight));
                     int waterSurface = col.isWater
-                            ? Math.max(height, Math.min(maxHeight, seaLevel))
+                            ? Math.max(stoneTopY, Math.min(maxHeight, Math.max(col.waterLevel, seaLevel)))
                             : Math.max(stoneTopY, Math.min(maxHeight, seaLevel));
 
                     chunk.getOrCreateHeightmapUnprimed(Heightmap.Types.WORLD_SURFACE_WG).update(x, waterSurface, z, stone);
@@ -460,6 +559,13 @@ public class TifChunkGenerator extends ChunkGenerator {
         applySurfaceToChunk(chunk, false);
     }
 
+    /** Visible surface height of a column: the water level for water
+     *  columns (the carved bed is hidden underwater), the terrain height
+     *  for land. Used for slope comparisons at shorelines. */
+    private static int surfaceHeightOf(ColumnData c) {
+        return c.isWater ? c.waterLevel : c.finalHeight;
+    }
+
     public void applySurfaceToChunk(ChunkAccess chunk, boolean directWrite) {
         applySurfaceToChunk(chunk, directWrite, TifSeasonManager.getPermanentSnowLineY());
     }
@@ -498,10 +604,12 @@ public class TifChunkGenerator extends ChunkGenerator {
             eh ^= eh >>> 13; eh *= 0x5BD1E995L; eh ^= eh >>> 15;
             double jit = (eh & 0xFFFFL) / 65535.0 * 1.5;
             double thr = computeSlopeThreshold(h) + jit * (1.0 - computeRockFactor(h));
-            steepMask[x][z] = Math.abs(getColumnData(minX + x + 1, minZ + z).finalHeight - h) > thr
-                    || Math.abs(getColumnData(minX + x - 1, minZ + z).finalHeight - h) > thr
-                    || Math.abs(getColumnData(minX + x, minZ + z + 1).finalHeight - h) > thr
-                    || Math.abs(getColumnData(minX + x, minZ + z - 1).finalHeight - h) > thr;
+            // compare against the water SURFACE for water neighbors, not the
+            // carved bed - otherwise gentle lake shores would turn to rock
+            steepMask[x][z] = Math.abs(surfaceHeightOf(getColumnData(minX + x + 1, minZ + z)) - h) > thr
+                    || Math.abs(surfaceHeightOf(getColumnData(minX + x - 1, minZ + z)) - h) > thr
+                    || Math.abs(surfaceHeightOf(getColumnData(minX + x, minZ + z + 1)) - h) > thr
+                    || Math.abs(surfaceHeightOf(getColumnData(minX + x, minZ + z - 1)) - h) > thr;
         }
     }
 
@@ -515,8 +623,8 @@ public class TifChunkGenerator extends ChunkGenerator {
             int clampedFinal = Math.min(maxHeight, Math.max(minY, col.finalHeight));
             if (clampedFinal < minY) continue;
 
-            int depth = col.isWater ? Mth.clamp(col.waterDepth, 1, 16) : 0;
-            int topSolidY = Math.max(minY, clampedFinal - depth);
+            // water beds are already carved into finalHeight by the water layer
+            int topSolidY = Math.max(minY, clampedFinal);
 
             int quartY = Mth.clamp((topSolidY + 2) >> 2, chunk.getMinSection() << 2, ((chunk.getMinSection() + chunk.getSections().length) << 2) - 1);
             String biomePath = chunk.getNoiseBiome(x >> 2, quartY, z >> 2)
@@ -664,10 +772,10 @@ public class TifChunkGenerator extends ChunkGenerator {
         int seaLevel = getSeaLevel();
 
         int clampedFinal = Mth.clamp(col.finalHeight, minY, maxHeight);
-        int depth = col.isWater ? Mth.clamp(col.waterDepth, 1, 16) : 0;
-        int stoneTop = Math.max(minY - 1, clampedFinal - depth);
+        // beds are carved into finalHeight; the water surface is waterLevel
+        int stoneTop = Math.max(minY - 1, clampedFinal);
         int clampedWater = col.isWater
-                ? Math.max(clampedFinal, Mth.clamp(seaLevel, minY, maxHeight))
+                ? Math.max(stoneTop, Mth.clamp(Math.max(col.waterLevel, seaLevel), minY, maxHeight))
                 : Mth.clamp(seaLevel, minY, maxHeight);
 
         int topY = Math.max(stoneTop, clampedWater);
@@ -697,11 +805,11 @@ public class TifChunkGenerator extends ChunkGenerator {
 
         int targetHeight;
         if (types == Heightmap.Types.OCEAN_FLOOR || types == Heightmap.Types.OCEAN_FLOOR_WG) {
-            int depth = col.isWater ? Mth.clamp(col.waterDepth, 1, 16) : 0;
-            targetHeight = col.finalHeight - depth;
+            // the carved bed
+            targetHeight = col.finalHeight;
         } else {
             int seaLevel = getSeaLevel();
-            targetHeight = col.isWater ? Math.max(col.finalHeight, seaLevel) : col.finalHeight;
+            targetHeight = col.isWater ? Math.max(col.waterLevel, seaLevel) : col.finalHeight;
         }
 
         return Mth.clamp(targetHeight, minY, maxHeight);
@@ -725,12 +833,12 @@ public class TifChunkGenerator extends ChunkGenerator {
     ).apply(instance, TifChunkGenerator::new));
 
     @Override public int getMinY() {
-        // With a vanilla underground layout we report the vanilla bottom -64 to structures.
-        // Vanilla piece code (StructurePiecesBuilder.moveBelowSeaLevel) picks the
-        // depth from [minY + height, seaLevel] - in a 4064-block tall world
-        // strongholds/mineshafts would fall up to 2000 blocks below the floor.
-        // Terrain is generated only down to the floor anyway (getUndergroundFloorY),
-        // so this breaks nothing.
+        // We report the underground floor (terrain minY - UNDERGROUND_DEPTH) as
+        // the generator bottom. Vanilla piece code (StructurePiecesBuilder.moveBelowSeaLevel)
+        // picks the depth from [minY + height, seaLevel] - in a 4064-block tall
+        // world strongholds/mineshafts would otherwise fall up to 2000 blocks
+        // below the floor. Terrain is generated only down to the floor anyway
+        // (getUndergroundFloorY), so this breaks nothing.
         return getUndergroundFloorY(settings.minY());
     }
     @Override public int getGenDepth() { return settings.height(); }

@@ -70,6 +70,12 @@ Built and tested on a full real-world dataset: parts of the **Slovakia DMR** ter
 
 <!-- PO SCHVÁLENÍ sem vlož obrázok: ![Real terrain with rivers](SEM_URL_OBRAZKA_1) -->
 
+## 🎥 Video guide
+
+[![TifWorldGen – video guide](https://img.youtube.com/vi/Z74zh-dZEBs/maxresdefault.jpg)](https://www.youtube.com/watch?v=Z74zh-dZEBs)
+
+**▶ Watch the full setup & usage guide:** [https://www.youtube.com/watch?v=Z74zh-dZEBs](https://www.youtube.com/watch?v=Z74zh-dZEBs)
+
 ## 🔒 Privacy
 
 TifWorldGen collects **nothing** – no telemetry, no analytics, no network access of any kind. It only reads the map files (GeoTIFF heightmaps/water/forest masks) that **you** select yourself in the in-game config screen, and it works fully offline. "GIS" in this description refers only to those local input map files.

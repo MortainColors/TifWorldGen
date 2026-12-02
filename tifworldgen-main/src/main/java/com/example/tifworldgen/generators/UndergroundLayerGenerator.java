@@ -17,10 +17,8 @@ import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.NoiseRouter;
 import net.minecraft.world.level.levelgen.PositionalRandomFactory;
 import net.minecraft.world.level.levelgen.XoroshiroRandomSource;
-import net.minecraft.world.level.levelgen.synth.NormalNoise;
 import org.slf4j.Logger;
 
-import java.util.Random;
 
 public class UndergroundLayerGenerator {
 
@@ -34,8 +32,6 @@ public class UndergroundLayerGenerator {
     private UndergroundNoodle noodleGen;
     private UndergroundAquifer aquiferGen;
 
-    private NormalNoise deepslateNoise;
-
     private volatile boolean initialized = false;
 
     public synchronized void ensureInitialized(long seed) {
@@ -47,14 +43,14 @@ public class UndergroundLayerGenerator {
         this.noodleGen = new UndergroundNoodle(fork);
         this.aquiferGen = new UndergroundAquifer(fork);
 
-        this.deepslateNoise = NormalNoise.create(fork.fromHashOf("minecraft:offset"), new NormalNoise.NoiseParameters(-3, 1.0, 1.0, 1.0, 0.0));
-
         this.initialized = true;
     }
 
-    /** The underground is generated down to vanilla depth (Y -64) when the height
-     *  map has a "normally" high minY (>= 40) - same as in a regular world.
-     *  Deep maps (minY < 40) generate caves down to the world bottom. */
+    /** The underground floor is relative to the map's minimum surface height:
+     *  terrain minY minus TifChunkGenerator.UNDERGROUND_DEPTH. The cave
+     *  generator only carves caves inside that span - bedrock, deepslate
+     *  and the stone body are owned by the terrain fill (fillFromNoise),
+     *  so they exist even with cave generation disabled. */
     private static int computeCaveFloorY(int worldMinY) {
         return TifChunkGenerator.getUndergroundFloorY(worldMinY);
     }
@@ -69,9 +65,6 @@ public class UndergroundLayerGenerator {
 
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 
-        var bedrock = Blocks.BEDROCK.defaultBlockState();
-        var deepslate = Blocks.DEEPSLATE.defaultBlockState();
-        var stone = Blocks.STONE.defaultBlockState();
         var caveAir = Blocks.CAVE_AIR.defaultBlockState();
         var lava = Blocks.LAVA.defaultBlockState();
         var water = Blocks.WATER.defaultBlockState();
@@ -149,8 +142,9 @@ public class UndergroundLayerGenerator {
 
                                 pos.set(wx, y, wz);
 
-                                if (y <= caveFloorY + 4) {
-                                    chunk.setBlockState(pos, bedrock, false);
+                                // bedrock zone at the bottom of the underground:
+                                // owned by fillFromNoise - never carve into it
+                                if (y <= caveFloorY + TifChunkGenerator.BEDROCK_LAYERS - 1) {
                                     continue;
                                 }
 
@@ -179,24 +173,20 @@ public class UndergroundLayerGenerator {
                                                 if (finalState == lava) {
                                                     finalState = Blocks.OBSIDIAN.defaultBlockState();
                                                 } else {
-                                                    finalState = (y < 0) ? deepslate : stone;
+                                                    // fill back with the column material
+                                                    // (same noisy deepslate blend as the terrain fill)
+                                                    finalState = TifChunkGenerator.isDeepslateAt(wx, y, wz,
+                                                            caveFloorY + TifChunkGenerator.DEEPSLATE_DEPTH - 1)
+                                                            ? Blocks.DEEPSLATE.defaultBlockState()
+                                                            : Blocks.STONE.defaultBlockState();
                                                 }
                                             }
                                         }
                                         chunk.setBlockState(pos, finalState, false);
                                         carvedBlocks++;
-                                    } else {
-                                        if (y <= -8) {
-                                            chunk.setBlockState(pos, deepslate, false);
-                                        } else if (y < 16) {
-                                            double factor = (16.0 - y) / 24.0;
-                                            double blockNoise = deepslateNoise.getValue(wx * 0.35, y * 0.35, wz * 0.35) * 0.30;
-                                            long hash = Mth.getSeed(wx, y, wz);
-                                            double dither = ((hash & 0xFFFF) / 65535.0 - 0.5) * 0.20;
-                                            double sample = factor + blockNoise + dither;
-                                            chunk.setBlockState(pos, sample > 0.5 ? deepslate : stone, false);
-                                        }
                                     }
+                                    // solid ground: keep whatever fillFromNoise
+                                    // already placed (stone / deepslate / bedrock)
                                 }
                             }
                         }

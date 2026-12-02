@@ -18,7 +18,7 @@ public class DhPregenChunk {
 
     public static LevelChunk buildSimulatedChunk(
             ServerLevel level, int chunkX, int chunkZ, int minY,
-            short[][] finalHeightCache, boolean[][] isWaterCache,
+            boolean[][] isWaterCache,
             int minBlockX, int minBlockZ, int freezeLineY
     ) {
         LevelChunk memoryChunk = new LevelChunk(level, new ChunkPos(chunkX, chunkZ));
@@ -55,7 +55,7 @@ public class DhPregenChunk {
             System.err.println("[TifWorldGen-DHPREGEN] applySurface failed at [" + chunkX + "," + chunkZ + "]: " + e);
         }
 
-        placeTrees(tiffGen, memoryChunk, chunkX, chunkZ, finalHeightCache, isWaterCache, minBlockX, minBlockZ);
+        placeTrees(tiffGen, memoryChunk, chunkX, chunkZ, isWaterCache, minBlockX, minBlockZ);
 
         return memoryChunk;
     }
@@ -67,10 +67,10 @@ public class DhPregenChunk {
      */
     private static void placeTrees(TifChunkGenerator tiffGen, LevelChunk memoryChunk,
                                    int chunkX, int chunkZ,
-                                   short[][] finalHeightCache, boolean[][] isWaterCache,
+                                   boolean[][] isWaterCache,
                                    int minBlockX, int minBlockZ) {
-        int sizeX = finalHeightCache.length;
-        int sizeZ = finalHeightCache[0].length;
+        int sizeX = isWaterCache.length;
+        int sizeZ = isWaterCache[0].length;
         int startBlockX = chunkX * 16;
         int startBlockZ = chunkZ * 16;
 
@@ -85,7 +85,6 @@ public class DhPregenChunk {
                 int cz = wz - minBlockZ;
                 if (cx < 0 || cx >= sizeX || cz < 0 || cz >= sizeZ) continue;
                 if (isWaterCache[cx][cz]) continue;
-                int terrainH = finalHeightCache[cx][cz];
 
                 Holder<Biome> biomeHolder = tiffGen.getSurfaceBiomeAt(wx, wz, fallback);
                 if (biomeHolder == null) continue;
@@ -112,6 +111,12 @@ public class DhPregenChunk {
                 seed = (seed * 0x5DEECE66DL + 0xBL) & ((1L << 48) - 1);
                 float randFloat = (float) (seed >>> 24) / 16777216.0f;
                 if (randFloat >= density) continue;
+
+                // ground height through the real pipeline so trunks sit on the
+                // carved terrain (soft banks, water beds), not on the raw map;
+                // only reached for the few columns that pass the density roll
+                int terrainH = tiffGen.getColumnData(wx, wz).finalHeight;
+                if (terrainH < tiffGen.getMinY()) continue; // out-of-bounds sentinel
 
                 boolean rootInChunk = wx >= startBlockX && wx < startBlockX + 16 && wz >= startBlockZ && wz < startBlockZ + 16;
 

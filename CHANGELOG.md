@@ -1,5 +1,67 @@
 # Changelog
 
+## 0.1.0-beta4 — water rework, underground floor & LOD fidelity
+
+### 🌊 Water rework
+
+- **Flat lake surfaces from real banks** – every lake gets one water level, taken from
+  the *immediate* land rim (direct shore neighbors, 25th percentile) instead of a
+  wandering 32-block march that could follow a river outlet down and sink the whole
+  lake. Lakes now sit flush with their banks, exactly like a natural basin.
+- **Rivers keep their slope** – narrow water still resolves its level from the 8-direction
+  bank march, so streams flow downhill and creeks no longer disappear into trenches.
+- **Proper depth carving** – depth ramps from the shore: 1 block for the first ~5 blocks,
+  then +1 block per ~5 blocks out, capped at 5 (7 with bed noise). Depth contours are
+  bent by a wave noise, so the bed has natural wavy isobaths instead of concentric
+  block rings.
+- **Depth is independent of Terrain MinY** – the bed clamps to the *world floor*
+  (terrain minY − 128), not to the config MinY. A lake whose surface sits at the map's
+  minimum elevation can finally carve its full depth.
+- **Shore seal** – every land pixel touching water is raised exactly to the water level,
+  so water cannot leak sideways, and the bank sits on the waterline plane (no extra
+  step block above the surface).
+- **Grass leak patch** – in the chunk fill, any land column that would leave AIR at the
+  water level gets a dirt pillar + grass block at the surface, guaranteeing no leaks
+  even at diagonal contacts.
+- **Ocean floors** – sand in the shallows, gravel deeper down, instead of grass/stone.
+- **DEM nodata holes over water** – holes in the elevation data over ponds no longer dry
+  those ponds out; the level comes from valid neighbors and at least one block of water
+  is always kept.
+- **Scalable limits** – lake flood fill up to 2,000,000 cells (~5,600×5,600 blocks) and
+  bank march reach 64 blocks, ready for 1:1 massive maps.
+
+### ⛏️ Underground
+
+- **Underground layout is relative to the map** – the underground now spans
+  128 blocks below the terrain minimum: 64 blocks of stone, then 64 blocks of
+  deepslate, with the world floor as plain void. `minY 84 → floor at Y −44`,
+  `minY 0 → floor at Y −128`.
+- **Jagged bedrock floor** – bedrock height varies 1–4 blocks per column with
+  deterministic noise (classic vanilla look) instead of a flat 4-block slab.
+- **Noisy stone/deepslate transition** – a 12-block blend band with coarse blobs and
+  fine dither replaces the hard flat line between stone and deepslate.
+- **Bedrock & deepslate exist with caves disabled** – the base column (bedrock,
+  deepslate, stone) is now placed by the terrain fill, not by the cave generator, so
+  turning caves off no longer removes the floor.
+- **Caves never breach the bedrock zone** and water-flooded cave walls refill with the
+  same noisy stone/deepslate blend as the terrain.
+
+### 🔭 Distant Horizons
+
+- **Surface-only simulated chunks** – LOD chunk building places stone only ~8 blocks
+  below the chunk's lowest surface instead of filling to the world floor: identical
+  LOD output, much cheaper pregeneration.
+- **Backpressure on the DH queue** – DH silently drops chunks when its 500-item update
+  queue overflows; workers now wait until the queue drains, so large pregeneration runs
+  no longer lose most of their data.
+- **Real terrain in simulated chunks** – tree roots and snow use the same pipeline
+  values as real generation (carved beds, soft banks, seasonal snow line).
+
+### 🔧 Other
+
+- Snow line for the LOD snapshot is shown in chat at pregeneration start.
+- Config screen hover tooltips removed (they were rendered twice).
+
 ## 0.1.0-beta3 — dimensions, structures & reliable Distant Horizons pregeneration
 
 ### ✨ Added
